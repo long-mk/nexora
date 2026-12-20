@@ -81,5 +81,14 @@ NEXORA build.** Retain this section for legal traceability.
       ```powershell
       cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html
       ```
-      Note: cargo-about covers **Rust** crates only; JS/npm licenses (svelte, vite, …) are listed in
-      the Frontend table above and would need `license-checker`/`pnpm licenses` for full texts.
+      Note: cargo-about covers **Rust** crates only. The **npm** side is now merged into the same
+      `THIRD-PARTY-LICENSES.html` via `pnpm licenses list --json` — a second section lists runtime
+      packages (linked into the bundle: `@tauri-apps/api`, plugins) and build-time/dev tools (svelte,
+      vite, typescript, …) with license id + homepage. pnpm reports identifiers, not full text; full
+      texts live in `node_modules/<pkg>/LICENSE`. Regenerate both, then rebuild:
+      ```powershell
+      cd src-tauri
+      cargo about generate about.hbs -o "$env:TEMP\rust_licenses.html"
+      # merge an npm section (from `pnpm licenses list --json`) before </body>, write to
+      # src-tauri/THIRD-PARTY-LICENSES.html, then: pnpm tauri build
+      ```

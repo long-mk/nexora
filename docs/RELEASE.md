@@ -81,9 +81,10 @@ user DBs upgrade simply by opening (no destructive migration).
 
 ## Regenerating license notices
 
-```powershell
-cd src-tauri
-cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html   # then pnpm tauri build
-```
-`about.toml` lists the accepted SPDX licenses; add any new license id there if a future
-dependency introduces one.
+The bundled `src-tauri/THIRD-PARTY-LICENSES.html` has two parts:
+1. **Rust crates** — `cd src-tauri && cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html`
+   (`about.toml` lists accepted SPDX licenses; add new ids there if a dependency introduces one).
+2. **npm packages** — `pnpm licenses list --json` (runtime + dev), merged as a second section
+   before `</body>`. pnpm gives license ids + metadata (full texts are in `node_modules/<pkg>/LICENSE`).
+
+Then rebuild: touch a Rust file (so the new resource is embedded) and `pnpm tauri build`.
