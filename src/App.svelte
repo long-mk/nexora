@@ -1,0 +1,93 @@
+<script lang="ts">
+  import { onMount, onDestroy } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { listen } from "@tauri-apps/api/event";
+  import { settings } from "./lib/stores/settings.svelte";
+  import { modules } from "./lib/stores/modules.svelte";
+  import { island } from "./lib/stores/island.svelte";
+  import { metrics } from "./lib/stores/metrics.svelte";
+  import { EVENTS, type SystemTickPayload, type SystemMetricsPayload } from "./lib/eventBus";
+  import Island from "./components/island/Island.svelte";
+  import Dashboard from "./components/dashboard/Dashboard.svelte";
+
+  let view = $state<"island" | "dashboard">("island");
+  let ready = $state(false);
+  let unlisten: (() => void) | undefined;
+  let unlistenMetrics: (() => void) | undefined;
+
+  onMount(async () => {
+    try {
+      const label = getCurrentWindow().label;
+      view = label.includes("dashboard") ? "dashboard" : "island";
+    } catch {
+      view = "island";
+    }
+
+    await Promise.all([settings.load(), modules.load(), metrics.init()]);
+    ready = true;
+    // Match the window to the persisted island size (backend opens a fixed default).
+    if (view === "island") await island.applySize();
+    if (view === "island") await island.refreshActivity();
+
+    try {
+      unlisten = await listen<SystemTickPayload>(EVENTS.systemTick, (e) => {
+        island.setNow(e.payload.nowUnixMs);
+        if (view === "island") void island.refreshActivity();
+      });
+      unlistenMetrics = await listen<SystemMetricsPayload>(EVENTS.systemMetrics, (e) => {
+        metrics.set(e.payload);
+      });
+    } catch {
+      /* non-Tauri preview: clock falls back to local time, metrics stay cached-only */
+    }
+  });
+
+  onDestroy(() => {
+    unlisten?.();
+    unlistenMetrics?.();
+  });
+</script>
+
+{#if ready}
+  {#if view === "dashboard"}
+    <Dashboard />
+  {:else}
+    <Island />
+  {/if}
+{:else}
+  <div class="boot">
+    <span class="pulse"></span>
+    <span>NEXORA</span>
+  </div>
+{/if}
+
+<style>
+  .boot {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--nx-text-2);
+    letter-spacing: 3px;
+    font-size: 13px;
+  }
+  .pulse {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--nx-accent);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%,
+    100% {
+      opacity: 0.3;
+      transform: scale(0.8);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.2);
+    }
+  }
+</style>

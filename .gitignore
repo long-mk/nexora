@@ -1,0 +1,19 @@
+# Build output / dependencies
+node_modules
+dist
+dist-ssr
+*.local
+
+# Tauri / Rust
+src-tauri/target
+src-tauri/gen/schemas
+src-tauri/app-icon.png
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# NEXORA: reference repos are research-only and must never be committed with the app
+NEXORA-REFERENCES

@@ -1,0 +1,78 @@
+/* NEXORA design system — "Liquid Experience" (master plan §3).
+   Dark tokens are the default; light theme + accent are applied via CSS custom
+   properties set from the settings store at runtime. */
+
+:root {
+  --nx-bg: #101114;
+  --nx-bg-2: #191b20;
+  --nx-island: #050506;
+  --nx-card: #202127;
+  --nx-text: #f5f5f7;
+  --nx-text-2: #92949e;
+  --nx-accent: #8b7cff;
+  --nx-blue: #579bff;
+  --nx-success: #45d483;
+  --nx-warning: #ffb547;
+  --nx-danger: #ff5f67;
+
+  --nx-radius-island: 22px;
+  --nx-radius-card: 16px;
+  --nx-radius-sm: 10px;
+
+  --nx-gap: 14px;
+  --nx-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --nx-blur: 18px;
+  --nx-transparency: 0.72;
+}
+
+/* Light theme override (toggled by settings store). */
+:root[data-theme="light"] {
+  --nx-bg: #f4f5f8;
+  --nx-bg-2: #ffffff;
+  --nx-island: #0c0c10;
+  --nx-card: #ffffff;
+  --nx-text: #16171b;
+  --nx-text-2: #5b5e6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--nx-font);
+  color: var(--nx-text);
+  background: transparent; /* island window is transparent */
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+#app {
+  height: 100%;
+  width: 100%;
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.nx-scroll {
+  overflow-y: auto;
+  user-select: text;
+}
+
+/* Respect reduced motion (plan §3). */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
