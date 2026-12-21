@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { clipboard } from "../../../lib/stores/clipboard.svelte";
+  import { island } from "../../../lib/stores/island.svelte";
 
   onMount(() => clipboard.load());
-  const items = $derived(clipboard.items.slice(0, 3));
+  const items = $derived(clipboard.items.slice(0, island.vertical ? 2 : 3));
 </script>
 
 <div class="head">
@@ -17,7 +18,7 @@
 {#if items.length === 0}
   <div class="empty">Chưa có mục.</div>
 {:else}
-  <ul class="list">
+  <ul class="list" class:vertical={island.vertical}>
     {#each items as it (it.id)}
       <li class="it">
         <button class="main" onclick={() => clipboard.copy(it.id)} title="Copy lại">
@@ -46,4 +47,6 @@
   .acts { display: flex; gap: 2px; }
   .a { background: none; border: none; color: var(--nx-text-2); cursor: pointer; font-size: 12px; padding: 2px 4px; }
   .a.del:hover { color: var(--nx-danger); }
+  .list.vertical .it { align-items: flex-start; }
+  .list.vertical .tx { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
 </style>

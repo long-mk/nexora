@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { notifications } from "../../../lib/stores/notifications.svelte";
+  import { island } from "../../../lib/stores/island.svelte";
 
   onMount(() => notifications.load());
-  const items = $derived(notifications.items.slice(0, 3));
+  const items = $derived(notifications.items.slice(0, island.vertical ? 2 : 3));
 </script>
 
 <div class="head">
@@ -17,7 +18,7 @@
 {#if items.length === 0}
   <div class="empty">Không có thông báo.</div>
 {:else}
-  <ul class="list">
+  <ul class="list" class:vertical={island.vertical}>
     {#each items as n (n.id)}
       <li class="it" class:unread={!n.read}>
         <div class="body">
@@ -46,4 +47,7 @@
   .b { font-size: 10px; color: var(--nx-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .x { background: none; border: none; color: var(--nx-text-2); cursor: pointer; font-size: 12px; }
   .mark { margin-top: 6px; width: 100%; padding: 5px; border-radius: var(--nx-radius-sm); background: transparent; border: 1px solid rgba(255,255,255,0.12); color: var(--nx-text); font-size: 11px; cursor: pointer; }
+  .list.vertical .it { align-items: flex-start; }
+  .list.vertical .t { white-space: normal; display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; }
+  .list.vertical .b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
 </style>

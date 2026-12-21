@@ -21,3 +21,4 @@ NEXORA-REFERENCES
 # Agent/upload scratch (reference screenshots), not project source
 .qoder-input-images/
 uploads/
+.qwenwork-media-result-*.json
