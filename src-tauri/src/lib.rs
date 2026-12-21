@@ -47,6 +47,7 @@ pub fn run() {
             // 1. Persistence + registry seed (idempotent).
             let db = Db::open(&handle)?;
             module_registry::seed(&db)?;
+            module_registry::sync_defaults(&db)?;
 
             // 2. Load persisted hotkeys + startup flag before the DB is moved.
             let hk = hotkeys::load_from_db(&db);
@@ -213,6 +214,8 @@ pub fn run() {
             commands::shelf_open,
             commands::shelf_reveal,
             commands::island_activity,
+            commands::island_section,
+            commands::island_snap,
             commands::music_scan,
             commands::music_state,
             commands::music_play_queue,

@@ -6,6 +6,7 @@ class SettingsStore {
     theme: "dark",
     accent: "#8B7CFF",
     island_size: "medium",
+    island_edge: "top",
   });
   flags = $state<AppFlags>({
     hide_on_fullscreen: false,
@@ -52,7 +53,12 @@ class SettingsStore {
   // settings <-> island circular import).
   async setIslandSize(island_size: IslandSize) {
     this.settings = { ...this.settings, island_size };
-    await api.setIslandSize(island_size);
+    await api.setSetting("island_size", island_size);
+  }
+
+  async setIslandEdge(island_edge: AppSettings["island_edge"]) {
+    this.settings = { ...this.settings, island_edge };
+    await api.setSetting("island_edge", island_edge);
   }
 
   async setFlag(key: keyof AppFlags, value: boolean) {

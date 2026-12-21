@@ -39,6 +39,7 @@ pub struct AppSettings {
     pub theme: String,
     pub accent: String,
     pub island_size: String,
+    pub island_edge: String,
 }
 
 #[derive(Serialize)]
@@ -66,6 +67,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("theme", "dark"),
     ("accent", "#8B7CFF"),
     ("island_size", "medium"),
+    ("island_edge", "top"),
     ("hide_on_fullscreen", "false"),
     ("start_minimized", "false"),
     ("first_run_done", "false"),
@@ -91,6 +93,7 @@ fn read_settings(db: &Db) -> AppSettings {
         theme: get("theme", "dark"),
         accent: get("accent", "#8B7CFF"),
         island_size: get("island_size", "medium"),
+        island_edge: get("island_edge", "top"),
     }
 }
 
@@ -300,8 +303,20 @@ pub fn toggle_island(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn island_resize(app: AppHandle, width: u32, height: u32) {
-    window::resize_island(&app, width, height);
+pub fn island_resize(app: AppHandle, width: u32, height: u32, edge: String) {
+    window::resize_island(&app, width, height, &edge);
+}
+
+/// After a manual drag, snap to the nearest edge, persist it, and report it back.
+#[tauri::command]
+pub fn island_snap(app: AppHandle, db: State<'_, Db>) -> Option<String> {
+    let edge = window::snap_island_to_edge(&app)?;
+    let _ = db.set_setting("island_edge", &edge);
+    let _ = app.emit(
+        bus::SETTINGS_CHANGED,
+        Setting { key: "island_edge".into(), value: edge.clone() },
+    );
+    Some(edge)
 }
 
 // ---- Maintenance ----------------------------------------------------------
@@ -1061,4 +1076,90 @@ pub fn st_clear(app: AppHandle, db: State<'_, Db>) -> Result<(), String> {
 #[tauri::command]
 pub fn st_languages() -> Vec<String> {
     screentools::available_languages()
+}
+
+// ---- Island section behavior (Phase 7 island-first) -----------------------
+
+#[derive(Serialize)]
+pub struct IslandSection {
+    /// Which section to feature now ("music" | "pomodoro" | "notifications" |
+    /// "clipboard" | "shelf" | "system" | "idle").
+    pub active: String,
+    /// Sections available to navigate (module enabled), always includes "clock".
+    pub available: Vec<String>,
+}
+
+const RECENT_MS: i64 = 15_000;
+
+#[tauri::command]
+pub fn island_section(
+    db: State<'_, Db>,
+    metrics_cache: State<'_, metrics::MetricsCache>,
+    music_ctl: State<'_, Arc<music::MusicCtl>>,
+    prod_ctl: State<'_, Arc<productivity::ProdCtl>>,
+    notify_ctl: State<'_, Arc<notifications::NotifyCtl>>,
+) -> Result<IslandSection, String> {
+    let now = crate::now_unix_ms() as i64;
+    let states = db.module_states();
+    let en = |id: &str| *states.get(id).unwrap_or(&false);
+
+    let music_on = en("music");
+    let prod_on = en("productivity");
+    let notif_on = en("notifications");
+    let clip_on = en("clipboard");
+    let shelf_on = en("file-shelf");
+    let sys_on = en("system");
+
+    // All implemented sections are always navigable in the Island; module-enabled only
+    // decides which one AUTO-features. (Old DBs seeded before defaults flipped to `true`
+    // would otherwise show only the clock with nothing to switch to.)
+    let available: Vec<String> = [
+        "clock", "music", "pomodoro", "shelf", "notifications", "system", "clipboard",
+        "screen", "hardware",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    let music_playing = music_on
+        && music_ctl.state.lock().map(|s| s.playing).unwrap_or(false);
+    let pomo_running = prod_on
+        && prod_ctl
+            .state
+            .lock()
+            .map(|s| s.pomodoro.running || s.timer.running)
+            .unwrap_or(false);
+    let dnd = notify_ctl.dnd.load(Ordering::Relaxed);
+    let notif_active = notif_on && !dnd && db.with_conn_try(notifications::unread_count).unwrap_or(0) > 0;
+    let clip_recent = clip_on
+        && db
+            .with_conn_try(clipboard::latest)
+            .ok()
+            .flatten()
+            .map(|(_, _, created)| now - created <= RECENT_MS)
+            .unwrap_or(false);
+    let shelf_recent = shelf_on
+        && db
+            .with_conn_try(fileshelf::latest_added)
+            .ok()
+            .flatten()
+            .map(|added| now - added <= RECENT_MS)
+            .unwrap_or(false);
+    let sys_alert = sys_on
+        && metrics_cache
+            .lock()
+            .map(|g| g.as_ref().map(|m| m.cpu_percent >= 90.0).unwrap_or(false))
+            .unwrap_or(false);
+
+    let active = arbitration::section_pick(
+        music_playing,
+        pomo_running,
+        notif_active,
+        clip_recent,
+        shelf_recent,
+        sys_alert,
+    )
+    .to_string();
+
+    Ok(IslandSection { active, available })
 }

@@ -17,3 +17,7 @@ src-tauri/app-icon.png
 
 # NEXORA: reference repos are research-only and must never be committed with the app
 NEXORA-REFERENCES
+
+# Agent/upload scratch (reference screenshots), not project source
+.qoder-input-images/
+uploads/

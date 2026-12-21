@@ -14,6 +14,7 @@ import type {
   HistoryEntry,
   HotkeyInfo,
   IslandActivity,
+  IslandSection,
   IslandSize,
   ModuleInfo,
   MusicState,
@@ -58,8 +59,9 @@ export const api = {
 
   openDashboard: () => invoke<void>("open_dashboard"),
   toggleIsland: () => invoke<void>("toggle_island"),
-  islandResize: (width: number, height: number) =>
-    invoke<void>("island_resize", { width, height }),
+  islandResize: (width: number, height: number, edge: string) =>
+    invoke<void>("island_resize", { width, height, edge }),
+  islandSnap: () => invoke<string | null>("island_snap"),
 
   resetSettings: () => invoke<AppSettings>("reset_settings"),
   clearData: () => invoke<ClearResult>("clear_data"),
@@ -99,6 +101,7 @@ export const api = {
 
   // Island arbitration (Phase 7)
   islandActivity: () => invoke<IslandActivity>("island_activity"),
+  islandSection: () => invoke<IslandSection>("island_section"),
 
   // Music (Phase 3)
   musicScan: (dir: string) => invoke<Track[]>("music_scan", { dir }),

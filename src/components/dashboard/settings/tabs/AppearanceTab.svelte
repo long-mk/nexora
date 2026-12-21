@@ -5,11 +5,20 @@
   import Panel from "../../../shared/Panel.svelte";
 
   const sizes: IslandSize[] = ["small", "medium", "large"];
+  const edges = [
+    { id: "top", label: "Trên" },
+    { id: "bottom", label: "Dưới" },
+    { id: "left", label: "Trái" },
+    { id: "right", label: "Phải" },
+  ] as const;
   const accents = ["#8B7CFF", "#579BFF", "#45D483", "#FFB547", "#FF5F67"];
 
   async function pickSize(s: IslandSize) {
     await settings.setIslandSize(s);
     await island.applySize();
+  }
+  async function pickEdge(e: (typeof edges)[number]["id"]) {
+    await island.setEdge(e);
   }
 </script>
 
@@ -52,6 +61,17 @@
     {/each}
   </div>
   <p class="note">Áp dụng ngay cho cửa sổ Island (mini & expanded).</p>
+</Panel>
+
+<Panel title="Island position">
+  <div class="seg">
+    {#each edges as e}
+      <button class:active={settings.settings.island_edge === e.id} onclick={() => pickEdge(e.id)}>
+        {e.label}
+      </button>
+    {/each}
+  </div>
+  <p class="note">Trên/Dưới = ngang · Trái/Phải = dọc. Có thể kéo thả Island tới cạnh, hoặc chọn ở đây.</p>
 </Panel>
 
 <style>

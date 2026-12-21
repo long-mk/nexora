@@ -100,6 +100,13 @@ pub fn get_path(conn: &Connection, id: i64) -> Result<Option<(String, String)>, 
         .ok())
 }
 
+/// Most recent added_at timestamp (for Island behavior: "did the user just drop files?").
+pub fn latest_added(conn: &Connection) -> Result<Option<i64>, String> {
+    Ok(conn
+        .query_row("SELECT MAX(added_at) FROM file_shelf_items", [], |r| r.get::<_, Option<i64>>(0))
+        .map_err(|e| e.to_string())?)
+}
+
 pub fn set_group(conn: &Connection, id: i64, group: &str) -> Result<(), String> {
     let g: String = group.chars().take(40).collect();
     conn.execute(

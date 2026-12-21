@@ -1,274 +1,125 @@
 <script lang="ts">
+  import { onMount, onDestroy } from "svelte";
+  import { fly } from "svelte/transition";
   import { island } from "../../lib/stores/island.svelte";
-  import { modules } from "../../lib/stores/modules.svelte";
-  import { settings } from "../../lib/stores/settings.svelte";
-  import { metrics } from "../../lib/stores/metrics.svelte";
-  import { formatBytes } from "../../lib/format";
-  import { api } from "../../lib/api";
+  import ClockSection from "./sections/ClockSection.svelte";
+  import MusicSection from "./sections/MusicSection.svelte";
+  import PomodoroSection from "./sections/PomodoroSection.svelte";
+  import ShelfSection from "./sections/ShelfSection.svelte";
+  import NotificationsSection from "./sections/NotificationsSection.svelte";
+  import SystemSection from "./sections/SystemSection.svelte";
+  import ClipboardSection from "./sections/ClipboardSection.svelte";
+  import ScreenSection from "./sections/ScreenSection.svelte";
+  import HardwareSection from "./sections/HardwareSection.svelte";
 
-  let clock = $derived(
-    new Date(island.now).toLocaleTimeString([], {
+  let el: HTMLDivElement | undefined = $state();
+  let ro: ResizeObserver | undefined;
+
+  const header = $derived(
+    new Date(island.now).toLocaleString("vi-VN", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
       hour: "2-digit",
       minute: "2-digit",
-      second: "2-digit",
     })
   );
-
-  let sysEnabled = $derived(
-    modules.modules.some((m) => m.id === "system" && m.enabled)
+  const headerShort = $derived(
+    new Date(island.now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
   );
-  let mm = $derived(metrics.latest);
-  let activity = $derived(island.activity);
-  let active = $derived(!!activity && activity.kind !== "idle");
 
-  function openDashboard() {
-    void api.openDashboard();
-    void island.collapse();
+  onMount(() => {
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => island.setSize(el!.offsetHeight));
+      ro.observe(el);
+      island.setSize(el.offsetHeight);
+    }
+  });
+  onDestroy(() => ro?.disconnect());
+
+  // Mouse wheel / two-finger trackpad switches sections along the dominant axis.
+  function onWheel(e: WheelEvent) {
+    const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (d !== 0) {
+      e.preventDefault();
+      island.onWheel(d);
+    }
   }
 </script>
 
-<div class="expanded no-drag">
-  <header class="row">
-    <div class="title">
-      <span class="dot"></span>
-      <strong>NEXORA</strong>
-    </div>
-    <button class="icon" title="Collapse" onclick={() => island.collapse()}>⌄</button>
+<div class="expanded no-drag" class:vertical={island.vertical} bind:this={el}>
+  <header class="hd">
+    <span class="logo"></span>
+    <span class="dt">{island.vertical ? headerShort : header}</span>
+    <button class="close" title="Gập vào" onclick={() => island.setTucked(true)}>▣</button>
+    <button class="close" title="Thu nhỏ" onclick={() => island.collapse()}>⌄</button>
   </header>
 
-  <div class="clock">{clock}</div>
-
-  {#if active}
-    <div class="featured" class:alert={activity!.kind === "system-alert"}>
-      <span class="fk">{activity!.label}</span>
-      {#if activity!.detail}<span class="fd">{activity!.detail}</span>{/if}
-      {#if activity!.kind === "now-playing"}
-        <div class="npctl">
-          <button class="nbtn" title="Trước" onclick={() => api.musicPrev()}>⏮</button>
-          <button class="nbtn" title="Tạm dừng" onclick={() => api.musicPause()}>⏸</button>
-          <button class="nbtn" title="Tiếp" onclick={() => api.musicNext()}>⏭</button>
-        </div>
-      {/if}
-    </div>
-  {/if}
-
-  {#if sysEnabled && mm}
-    <section class="metrics">
-      <div class="m">
-        <span class="mk">CPU</span>
-        <span class="mv">{mm.cpu_percent.toFixed(0)}%</span>
+  <div class="card" role="group" aria-label="Island section" onwheel={onWheel}>
+    {#key island.active}
+      <div class="slide" in:fly={{ x: 28 * island.dir, duration: 200, opacity: 0.55 }}>
+        {#if island.active === "music"}
+          <MusicSection />
+        {:else if island.active === "pomodoro"}
+          <PomodoroSection />
+        {:else if island.active === "shelf"}
+          <ShelfSection />
+        {:else if island.active === "notifications"}
+          <NotificationsSection />
+        {:else if island.active === "system"}
+          <SystemSection />
+        {:else if island.active === "clipboard"}
+          <ClipboardSection />
+        {:else if island.active === "screen"}
+          <ScreenSection />
+        {:else if island.active === "hardware"}
+          <HardwareSection />
+        {:else}
+          <ClockSection />
+        {/if}
       </div>
-      <div class="m">
-        <span class="mk">RAM</span>
-        <span class="mv">{formatBytes(mm.mem_used_bytes)}</span>
-      </div>
-      {#if mm.battery.has_battery}
-        <div class="m">
-          <span class="mk">Pin</span>
-          <span class="mv">{mm.battery.percent ?? "—"}%{mm.battery.charging ? " ⚡" : ""}</span>
-        </div>
-      {/if}
-    </section>
-  {/if}
+    {/key}
+  </div>
 
-  <section class="modules">
-    <span class="label">Modules</span>
-    {#if modules.surfaced.length === 0}
-      <p class="empty">No modules enabled yet. Open the Dashboard to enable System, Music, …</p>
-    {:else}
-      <div class="chips">
-        {#each modules.surfaced as m (m.id)}
-          <span class="chip" class:planned={m.status === "planned"}>
-            {m.name}{#if m.status === "planned"} · soon{/if}
-          </span>
+  {#if island.available.length > 1}
+    <footer class="nav">
+      <button class="arw" onclick={() => island.goPrev()} aria-label="Ngăn trước">‹</button>
+      <div class="dots">
+        {#each island.available as id}
+          <button class="dot" class:on={id === island.active} onclick={() => island.select(id)} aria-label={id}></button>
         {/each}
       </div>
-    {/if}
-  </section>
-
-  <footer class="actions">
-    <button class="primary" onclick={openDashboard}>Open Dashboard</button>
-    <button
-      class="ghost"
-      onclick={() => settings.toggleTheme()}
-      title="Toggle light/dark"
-    >
-      {settings.settings.theme === "dark" ? "☀ Light" : "☾ Dark"}
-    </button>
-  </footer>
+      <button class="arw" onclick={() => island.goNext()} aria-label="Ngăn sau">›</button>
+    </footer>
+  {/if}
 </div>
 
 <style>
   .expanded {
     width: 100%;
-    height: 100%;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 16px 18px;
-    background: color-mix(in srgb, var(--nx-island) 88%, transparent);
+    gap: 8px;
+    padding: 10px 12px;
+    background: color-mix(in srgb, var(--nx-island) 90%, transparent);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: var(--nx-radius-island);
     backdrop-filter: blur(var(--nx-blur));
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    letter-spacing: 1px;
-    font-size: 13px;
-  }
-  .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--nx-accent);
-    box-shadow: 0 0 10px var(--nx-accent);
-  }
-  .icon {
-    background: transparent;
-    border: none;
-    color: var(--nx-text-2);
-    font-size: 16px;
-    padding: 2px 6px;
-    border-radius: var(--nx-radius-sm);
-  }
-  .icon:hover {
     color: var(--nx-text);
-    background: var(--nx-card);
   }
-  .clock {
-    font-size: 40px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 1px;
-  }
-  .metrics {
-    display: flex;
-    gap: 10px;
-  }
-  .featured {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 12px;
-    border-radius: var(--nx-radius-sm);
-    background: color-mix(in srgb, var(--nx-accent) 16%, transparent);
-    border: 1px solid color-mix(in srgb, var(--nx-accent) 40%, transparent);
-  }
-  .featured.alert {
-    background: color-mix(in srgb, var(--nx-danger) 16%, transparent);
-    border-color: color-mix(in srgb, var(--nx-danger) 45%, transparent);
-  }
-  .featured .fk {
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    color: var(--nx-text-2);
-  }
-  .featured .fd {
-    font-size: 14px;
-    font-weight: 600;
-  }
-  .npctl {
-    margin-left: auto;
-    display: flex;
-    gap: 4px;
-  }
-  .nbtn {
-    background: rgba(255, 255, 255, 0.08);
-    border: none;
-    color: var(--nx-text);
-    border-radius: 8px;
-    width: 30px;
-    height: 30px;
-    font-size: 13px;
-  }
-  .nbtn:hover {
-    background: rgba(255, 255, 255, 0.18);
-  }
-  .metrics .m {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 8px 10px;
-    background: var(--nx-card);
-    border-radius: var(--nx-radius-sm);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-  }
-  .metrics .mk {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    color: var(--nx-text-2);
-  }
-  .metrics .mv {
-    font-size: 15px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-  .label {
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 1.5px;
-    color: var(--nx-text-2);
-  }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 8px;
-  }
-  .chip {
-    font-size: 12px;
-    padding: 5px 10px;
-    border-radius: 999px;
-    background: var(--nx-card);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-  }
-  .chip.planned {
-    color: var(--nx-text-2);
-    border-style: dashed;
-  }
-  .empty {
-    margin: 8px 0 0;
-    font-size: 12px;
-    color: var(--nx-text-2);
-    line-height: 1.5;
-  }
-  .actions {
-    margin-top: auto;
-    display: flex;
-    gap: 10px;
-  }
-  .primary,
-  .ghost {
-    flex: 1;
-    padding: 10px;
-    border-radius: var(--nx-radius-sm);
-    font-size: 13px;
-    font-weight: 600;
-    border: 1px solid transparent;
-  }
-  .primary {
-    background: var(--nx-accent);
-    color: #0a0a0c;
-  }
-  .primary:hover {
-    filter: brightness(1.08);
-  }
-  .ghost {
-    background: transparent;
-    color: var(--nx-text);
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-  .ghost:hover {
-    background: var(--nx-card);
-  }
+  .hd { display: flex; align-items: center; gap: 6px; }
+  .expanded.vertical .hd { flex-wrap: wrap; row-gap: 2px; }
+  .logo { width: 9px; height: 9px; border-radius: 50%; background: var(--nx-accent); box-shadow: 0 0 10px var(--nx-accent); }
+  .dt { font-size: 11px; color: var(--nx-text-2); text-transform: capitalize; flex: 1; }
+  .close { background: transparent; border: none; color: var(--nx-text-2); font-size: 14px; cursor: pointer; padding: 2px 4px; }
+  .close:hover { color: var(--nx-text); }
+  .card { width: 100%; }
+  .slide { width: 100%; }
+  .nav { display: flex; align-items: center; justify-content: center; gap: 12px; }
+  .arw { background: transparent; border: none; color: var(--nx-text-2); font-size: 18px; cursor: pointer; }
+  .arw:hover { color: var(--nx-text); }
+  .dots { display: flex; gap: 6px; }
+  .dot { width: 7px; height: 7px; padding: 0; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.22); cursor: pointer; transition: background 0.15s ease, transform 0.15s ease; }
+  .dot:hover { transform: scale(1.25); }
+  .dot.on { background: var(--nx-accent); }
 </style>

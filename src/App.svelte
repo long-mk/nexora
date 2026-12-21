@@ -14,6 +14,8 @@
   let ready = $state(false);
   let unlisten: (() => void) | undefined;
   let unlistenMetrics: (() => void) | undefined;
+  let unlistenSettings: (() => void) | undefined;
+  let unlistenModules: (() => void) | undefined;
 
   onMount(async () => {
     try {
@@ -32,10 +34,23 @@
     try {
       unlisten = await listen<SystemTickPayload>(EVENTS.systemTick, (e) => {
         island.setNow(e.payload.nowUnixMs);
-        if (view === "island") void island.refreshActivity();
+        if (view === "island") {
+          void island.refreshActivity();
+          if (island.state === "expanded") void island.refreshSection();
+        }
       });
       unlistenMetrics = await listen<SystemMetricsPayload>(EVENTS.systemMetrics, (e) => {
         metrics.set(e.payload);
+      });
+      // Cross-window sync: the Island and Dashboard are separate webviews with their own
+      // stores, so when one window changes a setting we must reload + re-apply in the other.
+      unlistenSettings = await listen(EVENTS.settingsChanged, async () => {
+        await settings.reload();
+        if (view === "island") await island.applySize();
+      });
+      unlistenModules = await listen(EVENTS.modulesChanged, async () => {
+        await modules.load();
+        if (view === "island") await island.refreshSection();
       });
     } catch {
       /* non-Tauri preview: clock falls back to local time, metrics stay cached-only */
@@ -45,6 +60,8 @@
   onDestroy(() => {
     unlisten?.();
     unlistenMetrics?.();
+    unlistenSettings?.();
+    unlistenModules?.();
   });
 </script>
 

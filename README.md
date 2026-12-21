@@ -45,9 +45,13 @@ enabled — it needs a signing keypair + a hosted update feed; install/uninstall
 
 ## What works right now (Phase 1 + Step 0)
 
-- **Dynamic Island**: frameless / transparent / topmost / skip-taskbar pill docked at
-  top-center (DPI-aware). Click to expand into a panel; collapse returns to the pill.
-  Live clock driven by a 1 Hz backend heartbeat.
+- **Dynamic Island (island-first)**: collapsed pill (⚡ + clock, contextual glyph) docked at
+  top-center; click to expand into a **section carousel** — one function "ngăn" per card,
+  switched via ‹ › arrows + dot pagination + ←/→ keys. Sections: **Clock, Music, Pomodoro,
+  Shelf, Notifications, System/Quick Settings, Clipboard, Screen/OCR, Hardware HUD**. The
+  featured section is chosen by a **behavior engine** (`island_section` → `section_pick`,
+  priority: music > pomodoro > notification > clipboard > shelf > system-alert > idle) and the
+  card **auto-resizes to its content**. Dashboard remains as the deeper management surface.
 - **Dashboard**: sidebar (Overview + every module + Settings) with an Overview showing
   *real* system info (OS, arch, app version, local time) and module enable/disable.
 - **Settings (tabbed)**: Appearance (theme, accent, **island size** small/medium/large —

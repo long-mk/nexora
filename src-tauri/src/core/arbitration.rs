@@ -158,6 +158,27 @@ fn preview(s: &str) -> String {
     }
 }
 
+/// Decide which Island section to feature, given already-gated booleans
+/// (each flag = module enabled AND its condition true). Priority high→low:
+/// music > pomodoro > notifications > clipboard > shelf > system-alert > idle.
+pub fn section_pick(music: bool, pomodoro: bool, notification: bool, clipboard: bool, shelf: bool, system_alert: bool) -> &'static str {
+    if music {
+        "music"
+    } else if pomodoro {
+        "pomodoro"
+    } else if notification {
+        "notifications"
+    } else if clipboard {
+        "clipboard"
+    } else if shelf {
+        "shelf"
+    } else if system_alert {
+        "system"
+    } else {
+        "idle"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +186,17 @@ mod tests {
     #[test]
     fn empty_falls_back_to_idle() {
         assert_eq!(arbitrate(&[]), idle());
+    }
+
+    #[test]
+    fn section_priority_order() {
+        assert_eq!(section_pick(true, true, true, true, true, true), "music");
+        assert_eq!(section_pick(false, true, true, true, true, true), "pomodoro");
+        assert_eq!(section_pick(false, false, true, true, true, true), "notifications");
+        assert_eq!(section_pick(false, false, false, true, true, true), "clipboard");
+        assert_eq!(section_pick(false, false, false, false, true, true), "shelf");
+        assert_eq!(section_pick(false, false, false, false, false, true), "system");
+        assert_eq!(section_pick(false, false, false, false, false, false), "idle");
     }
 
     #[test]

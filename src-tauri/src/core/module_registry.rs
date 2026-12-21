@@ -54,6 +54,23 @@ pub fn seed(db: &Db) -> Result<(), String> {
     Ok(())
 }
 
+/// One-time backfill: older DBs were seeded when several modules defaulted to `false`, so
+/// behavior-driven features (auto-switching) never fired. Force the CURRENT catalog defaults
+/// once (guarded by a version flag) so those modules become available; afterwards the user's
+/// own toggles are respected.
+pub fn sync_defaults(db: &Db) -> Result<(), String> {
+    const TARGET: &str = "2";
+    let cur = db.get_setting("module_defaults_ver").ok().flatten().unwrap_or_default();
+    if cur == TARGET {
+        return Ok(());
+    }
+    for spec in CATALOG {
+        db.set_module_enabled(spec.id, spec.default_enabled)?;
+    }
+    db.set_setting("module_defaults_ver", TARGET)?;
+    Ok(())
+}
+
 /// Return the catalog joined with the persisted enabled state.
 pub fn list(db: &Db) -> Vec<ModuleInfo> {
     let states = db.module_states();

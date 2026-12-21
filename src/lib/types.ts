@@ -18,6 +18,7 @@ export interface AppSettings {
   theme: "dark" | "light";
   accent: string;
   island_size: IslandSize;
+  island_edge: "top" | "bottom" | "left" | "right";
 }
 
 export interface AppFlags {
@@ -31,6 +32,11 @@ export interface IslandActivity {
   label: string;
   detail: string | null;
   priority: number;
+}
+
+export interface IslandSection {
+  active: string;
+  available: string[];
 }
 
 export interface TimerInfo {
