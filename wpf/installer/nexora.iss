@@ -7,7 +7,7 @@
 ; Output: wpf/installer/Output/Nexora-Setup-0.1.0.exe
 
 #define MyAppName "NEXORA"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "1.0.0"
 #define MyAppPublisher "long-mk"
 #define MyAppExeName "Nexora.exe"
 #define PublishDir "..\publish\win-x64"
