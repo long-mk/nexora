@@ -4,6 +4,8 @@ core/target/
 # .NET build output
 **/bin/
 **/obj/
+**/publish/
+**/dist/
 
 # Local runtime data (should live under %LOCALAPPDATA%, but guard anyway)
 *.db

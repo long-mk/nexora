@@ -1,0 +1,70 @@
+name: WPF CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'wpf/**'
+      - '.github/workflows/wpf.yml'
+  pull_request:
+    paths:
+      - 'wpf/**'
+      - '.github/workflows/wpf.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build core + publish + installer (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wpf/core
+
+      - name: Rust core tests
+        working-directory: wpf/core
+        run: cargo test --lib
+
+      - name: Build Rust core (release)
+        working-directory: wpf/core
+        run: cargo build --release
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish self-contained app
+        run: >
+          dotnet publish wpf/Nexora.App/Nexora.App.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -o wpf/publish/win-x64
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress
+
+      - name: Build installer
+        run: & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" wpf/installer/nexora.iss
+
+      - name: Upload portable app
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-wpf-portable-win-x64
+          path: wpf/publish/win-x64/Nexora.exe
+          if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-wpf-setup
+          path: wpf/installer/Output/*.exe
+          if-no-files-found: error
