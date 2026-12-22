@@ -12,10 +12,10 @@ integration layer.
 > **Status: Phase 0 → Phase 8 complete (v0.1.0).** All product phases shipped and verified:
 > Core + Dynamic Island + tabbed Settings + real metrics/volume + clipboard + drag-drop shelf +
 > local music + SMTC + notification center + hardware HUD + timer/pomodoro/notes/tasks/reminders +
-> Windows-OCR screen tools + island arbitration + first-run. Phase 8 added the metrics
+> screenshot mirror tools + island arbitration + first-run. Phase 8 added the metrics
 > sampling gate (optimisation), a privacy review, frozen third-party notices, a release/update
 > guide, and a **real install → run → silent-uninstall test** (files + registry + shortcut cleaned).
-> Everything builds, passes `cargo test` (33/33) + `svelte-check` (0/0), and packages into a
+> Everything builds, passes `cargo test` (34/34) + `svelte-check` (0/0), and packages into a
 > Windows installer. Auto-update is **documented, not faked** (needs a signing key + hosted feed).
 
 ## Quick start
@@ -48,7 +48,7 @@ enabled — it needs a signing keypair + a hosted update feed; install/uninstall
 - **Dynamic Island (island-first)**: collapsed pill (⚡ + clock, contextual glyph) docked at
   top-center; click to expand into a **section carousel** — one function "ngăn" per card,
   switched via ‹ › arrows + dot pagination + ←/→ keys. Sections: **Clock, Music, Pomodoro,
-  Shelf, Notifications, System/Quick Settings, Clipboard, Screen/OCR, Hardware HUD**. The
+  Shelf, Notifications, System/Quick Settings, Clipboard, Screen, Hardware HUD**. The
   featured section is chosen by a **behavior engine** (`island_section` → `section_pick`,
   priority: music > pomodoro > notification > clipboard > shelf > system-alert > idle) and the
   card **auto-resizes to its content**. Dashboard remains as the deeper management surface.
@@ -109,13 +109,16 @@ enabled — it needs a signing keypair + a hosted update feed; install/uninstall
   **reminders** (add with a due time; when due the background thread raises a real notification).
   A running timer/pomodoro surfaces on the Island via arbitration; completion pushes to the
   notification center. All CRUD + timer/pomodoro state + due-reminder logic are unit-tested.
-- **Screen Tools / OCR (Phase 6)**: **receive** a screenshot already on the clipboard (arboard
-  RGBA → written as a BMP into the local cache), **import** image files (dialog), a recent
-  **shelf** with previews, and **real OCR via the built-in Windows OCR (WinRT
-  `Windows.Media.Ocr`)** for **Vietnamese and English** — no external engine/tessdata bundled.
-  OCR results are stored per item (copyable). The UI lists the OS-available OCR languages and
-  disables vi/en buttons when a language pack is absent; OCR failures surface honestly rather
-  than returning fake text. CRUD + the BMP encoder are unit-tested.
+- **Screen Tools (Phase 6)**: **mirror mode** — reads the OS **Screenshots folder directly**
+  (`SHGetKnownFolderPath(FOLDERID_Screenshots)` → correct per machine, e.g. a OneDrive-redirected
+  path; fallback `%USERPROFILE%\Pictures\Screenshots`), so each screenshot has exactly **one**
+  copy and it stays portable across machines. **Delete/retention move the real file to the Windows
+  Recycle Bin** (recoverable there). A lightbox previews images (PNG thumbnails, downscaled) with
+  **cursor-anchored zoom** (mouse wheel / trackpad pinch / double-click). Optional age-based
+  retention (default **off**) auto-moves old files to the Recycle Bin. **OCR was removed entirely**
+  (both Windows WinRT and tesseract.js WASM) — Windows built-in OCR has no Vietnamese and bundling
+  Tesseract cost ~100 MB, so the feature was cut rather than faked. `list_shots` / `files_older_than`
+  / thumbnail encoding are unit-tested.
 - **Island activity arbitration (Phase 7, partial)**: `core/arbitration.rs` ranks signals
   (idle clock < recent clipboard copy < system CPU alert) and picks exactly **one** activity
   for the Island, so there are no conflicting Island states (plan §7 gate). The Island
@@ -142,10 +145,12 @@ enabled — it needs a signing keypair + a hosted update feed; install/uninstall
 > logic, not the speaker).
 > **Notifications/Hardware honesty**: other apps' Windows toasts are not read (packaged-app
 > limitation, not faked); USB/Bluetooth/controller battery are not enumerated (not invented).
-> **OCR honesty**: uses Windows OCR; needs the matching language pack installed (vi/en buttons
-> are disabled when absent) and real recognition is confirmed on-device (unit tests cover the
-> shelf CRUD + BMP encoder, not the OCR engine output).
-> **Remaining**: Phase 8 (release optimization + update/uninstall testing + final notices).
+> **Screen Tools honesty**: mirror-only (reads the OS Screenshots folder); OCR is intentionally
+> **removed** (no reliable Vietnamese engine without ~100 MB of bundled Tesseract) rather than
+> faked; delete/retention go to the Windows Recycle Bin, so nothing is permanently destroyed.
+> **Remaining**: auto-update (needs a signing key + hosted feed), Win10/clean-VM testing, soak/RAM
+> leak testing, and optional feature depth (music shuffle/EQ/lyrics, per-app volume mixer, file-shelf
+> copy/move, USB/Bluetooth enumeration, GPU/temp readings, fullscreen auto-hide).
 
 ## Architecture
 
@@ -168,8 +173,15 @@ src-tauri/                Rust backend
     main.rs               entry
     core/
       event_bus.rs        typed event channel constants
-      module_registry.rs  module catalog + seed/list/exists
-      window.rs           island positioning, dashboard creation, toggle/resize
+      module_registry.rs  module catalog + seed/list/exists + sync_defaults
+      window.rs           island positioning (work-area aware), dashboard toggle
+      metrics.rs          sysinfo + power-API sampler (gated by System module)
+      clipboard.rs fileshelf.rs music.rs notifications.rs productivity.rs
+      screentools.rs      OS Screenshots-folder mirror (list/thumbnail/older-than)
+      hardware.rs         battery/audio/displays/disks/network
+      arbitration.rs      Island section/activity selection
+      selftest.rs         debug-only startup self-test (cfg(debug_assertions))
+    platform/windows/     audio (WASAPI) · folders (FOLDERID) · settings (ms-settings) · recycle
     commands/mod.rs       IPC command surface
     persistence/mod.rs    SQLite (Mutex<Connection>) + migrations
   capabilities/default.json  least-privilege permissions
@@ -199,7 +211,7 @@ docs/
 | 3 | Music (local player + Windows media sessions) | **done** — local playback via rodio + SMTC via souvlaki; online provider not shipped |
 | 4 | Notifications + Hardware HUD | **done** — real notification center + hardware HUD |
 | 5 | Clipboard + File Shelf | **done (pulled forward)** — local history + drag-drop shelf |
-| 6 | Productivity + Screen Tools (OCR) | **done** — timer/pomodoro/notes/tasks/reminders + Windows-OCR screen tools |
+| 6 | Productivity + Screen Tools | **done** — timer/pomodoro/notes/tasks/reminders + screenshot mirror (OCR removed) |
 | 7 | Cross-module integration + personalization | **partial** — Island arbitration + first-run done; more in later phases |
 | 8 | Optimization + release | **done** — metrics gate, privacy review, frozen notices, RELEASE.md, install/uninstall tested |
 

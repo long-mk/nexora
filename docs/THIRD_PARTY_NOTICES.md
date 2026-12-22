@@ -18,7 +18,8 @@ that ships in or is linked by the NEXORA product, with license and notice obliga
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | keep notices | JSON payloads |
 | rusqlite (bundled) | 0.32.1 | MIT | keep notices | SQLite persistence (public-domain SQLite embedded) |
 | sysinfo | 0.33.1 | MIT | keep notices | CPU/RAM/disk/network metrics |
-| windows (Win32/WinRT) | 0.57.0 | MIT OR Apache-2.0 | keep notices | Power API (battery) + WASAPI (volume) + WinRT OCR |
+| windows (Win32/Shell) | 0.57.0 | MIT OR Apache-2.0 | keep notices | Power API (battery) + WASAPI (volume) + Shell known-folder (FOLDERID_Screenshots) + Recycle Bin |
+| image | 0.25.10 | MIT OR Apache-2.0 | keep notices | PNG encode + thumbnail decode (Screen Tools) |
 | arboard | 3.7.0 | MIT OR Apache-2.0 | keep notices | Clipboard text/image read-write |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | keep notices | Encode image RGBA for UI |
 | rodio | 0.22.2 | MIT | keep notices | Local audio playback |
@@ -72,12 +73,16 @@ NEXORA build.** Retain this section for legal traceability.
 - [x] Confirm no GPL-3.0 code (ytm-rs, feishin) is compiled into the product — verified: NEXORA
       uses only permissive crates + its own code; the reference repos were never imported.
 - [x] No OFL font or third-party icon bundled (system font stack only).
+- [x] No OCR engine is bundled or linked: Windows WinRT OCR and the `tesseract.js` WASM runtime
+      (+ `public/ocr` assets, CSP `wasm-unsafe-eval`/`worker-src`) were **removed** — Screen Tools
+      is mirror-only. Nothing OCR-related ships.
 - [x] Privacy review: no clipboard/notification/screenshot **content** is ever logged (only error
       diagnostics); all data is local-first in the app SQLite DB.
 - [x] Full per-dependency license texts bundled in the installer: generated with **cargo-about
       0.9.3** (`src-tauri/about.toml` + `about.hbs`) into `src-tauri/THIRD-PARTY-LICENSES.html`
-      (214 crates, ~453 KB) and shipped via `bundle.resources`. Verified present in the installed
-      app folder and removed on uninstall. Regenerate after any dependency change:
+      (Rust crates + an npm section merged into one file, ~959 KB) and shipped via `bundle.resources`.
+      Verified present in the installed app folder and removed on uninstall. Regenerate after any
+      dependency change:
       ```powershell
       cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html
       ```
