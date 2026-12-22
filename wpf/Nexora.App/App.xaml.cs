@@ -16,5 +16,6 @@ public partial class App : Application
         Directory.CreateDirectory(dir);
         DbPath = Path.Combine(dir, "nexora.db");
         CoreNative.Init(DbPath);
+        ClipboardMonitor.Start();
     }
 }

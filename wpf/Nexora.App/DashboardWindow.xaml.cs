@@ -25,6 +25,7 @@ public partial class DashboardWindow : Window
         PageSystem.Visibility = On(page, "system");
         PageNotif.Visibility = On(page, "notif");
         PageProd.Visibility = On(page, "prod");
+        PageClip.Visibility = On(page, "clip");
         PageSettings.Visibility = On(page, "settings");
         switch (page)
         {
@@ -32,6 +33,7 @@ public partial class DashboardWindow : Window
             case "system": LoadSystem(); break;
             case "notif": LoadNotif(); break;
             case "prod": LoadProd(); break;
+            case "clip": LoadClip(); break;
             case "settings": LoadSettings(); break;
         }
     }
@@ -188,6 +190,57 @@ public partial class DashboardWindow : Window
         NoteInput.Text = "";
         LoadProd();
     }
+
+    private void LoadClip()
+    {
+        ClipList.Items.Clear();
+        string q = ClipSearch.Text.Trim();
+        var arg = JsonSerializer.Serialize(new { query = q });
+        foreach (var c in J("clipboard.list", arg).EnumerateArray())
+        {
+            long id = c.GetProperty("id").GetInt64();
+            string content = c.GetProperty("content").GetString() ?? "";
+            bool pinned = c.GetProperty("pinned").GetBoolean();
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 0, 6),
+            };
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var txt = new TextBlock
+            {
+                Text = (pinned ? "📌 " : "") + (content.Length > 160 ? content[..160] + "…" : content),
+                Foreground = Fg,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(txt, 0);
+            g.Children.Add(txt);
+            var ops = new StackPanel { Orientation = Orientation.Horizontal };
+            ops.Children.Add(ClipBtn("Sao chép", () => { try { Clipboard.SetText(content); } catch { } }));
+            ops.Children.Add(ClipBtn(pinned ? "Bỏ ghim" : "Ghim", () => { CoreNative.Call("clipboard.pin", $"{{\"id\":{id}}}"); LoadClip(); }));
+            ops.Children.Add(ClipBtn("Xoá", () => { CoreNative.Call("clipboard.delete", $"{{\"id\":{id}}}"); LoadClip(); }));
+            Grid.SetColumn(ops, 1);
+            g.Children.Add(ops);
+            row.Child = g;
+            ClipList.Items.Add(row);
+        }
+    }
+
+    private Button ClipBtn(string text, Action onClick)
+    {
+        var b = new Button { Content = text, Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    private void ClipSearch_Changed(object sender, TextChangedEventArgs e) => LoadClip();
+    private void RefreshClip(object sender, RoutedEventArgs e) => LoadClip();
+    private void ClearClipboard(object sender, RoutedEventArgs e) { CoreNative.Call("clipboard.clear"); LoadClip(); }
 
     private void LoadSettings()
     {

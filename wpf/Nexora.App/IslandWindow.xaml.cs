@@ -181,6 +181,21 @@ public partial class IslandWindow : Window
                 }
                 else AddLine("Không đọc được metrics", 12, true);
                 break;
+            case "Clipboard":
+                {
+                    int shown = 0;
+                    using (var doc = JsonDocument.Parse(CoreNative.Call("clipboard.list")))
+                    {
+                        foreach (var c in doc.RootElement.EnumerateArray())
+                        {
+                            string s = c.GetProperty("content").GetString() ?? "";
+                            AddLine(s.Length > 40 ? s[..40] + "…" : s, 12, false);
+                            if (++shown >= 4) break;
+                        }
+                    }
+                    if (shown == 0) AddLine("Chưa có gì", 12, true);
+                    break;
+                }
             default:
                 AddLine(name, 14, false);
                 AddLine("Chưa port sang WPF (sắp tới)", 11, true);

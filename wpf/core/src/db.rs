@@ -39,7 +39,10 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              due_at INTEGER, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS reminders(
              id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
-             remind_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);",
+             remind_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS clipboard_items(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'text',
+             content TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);",
     )
     .map_err(|e| format!("migrate: {e}"))?;
     seed_modules(conn);
@@ -282,8 +285,85 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
+        "clipboard.add" => {
+            let content = arg["content"].as_str().ok_or("content required")?;
+            if content.trim().is_empty() {
+                return Err("content trống".into());
+            }
+            let kind = arg["kind"].as_str().unwrap_or("text");
+            // Dedupe: if the newest unpinned item has identical content, refresh its timestamp only.
+            let last: Option<String> = conn
+                .query_row(
+                    "SELECT content FROM clipboard_items WHERE pinned = 0 ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            if last.as_deref() == Some(content) {
+                conn.execute("UPDATE clipboard_items SET created_at = ?1 WHERE content = ?2 AND pinned = 0",
+                    params![now_ms(), content]).map_err(|e| e.to_string())?;
+                return Ok(json!({ "deduped": true }));
+            }
+            conn.execute(
+                "INSERT INTO clipboard_items(kind, content, pinned, created_at) VALUES (?1,?2,0,?3)",
+                params![kind, content, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            // Trim history to the 200 newest unpinned rows.
+            conn.execute(
+                "DELETE FROM clipboard_items WHERE pinned = 0 AND id NOT IN (SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY id DESC LIMIT 200)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "clipboard.list" => {
+            let q = arg["query"].as_str().unwrap_or("").trim().to_string();
+            let mut arr = Vec::new();
+            let sql = if q.is_empty() {
+                "SELECT id, kind, content, pinned, created_at FROM clipboard_items ORDER BY pinned DESC, id DESC LIMIT 200".to_string()
+            } else {
+                "SELECT id, kind, content, pinned, created_at FROM clipboard_items WHERE content LIKE ?1 ORDER BY pinned DESC, id DESC LIMIT 200".to_string()
+            };
+            let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let pattern = format!("%{q}%");
+            let rows = if q.is_empty() {
+                st.query_map([], map_clip).map_err(|e| e.to_string())?
+            } else {
+                st.query_map(params![pattern], map_clip).map_err(|e| e.to_string())?
+            };
+            for r in rows.flatten() {
+                arr.push(r);
+            }
+            Ok(Value::Array(arr))
+        }
+        "clipboard.pin" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE clipboard_items SET pinned = 1 - pinned WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "clipboard.delete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "clipboard.clear" => {
+            conn.execute("DELETE FROM clipboard_items WHERE pinned = 0", [])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
         _ => Err(format!("unknown op: {op}")),
     }
+}
+
+fn map_clip(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?,
+        "content": r.get::<_, String>(2)?, "pinned": r.get::<_, i64>(3)? != 0,
+        "createdAt": r.get::<_, i64>(4)?,
+    }))
 }
 
 #[cfg(test)]
@@ -316,6 +396,19 @@ mod tests {
         // reminders
         call("reminders.add", &json!({"body":"uống nước","remindAt": now_ms() + 60000})).unwrap();
         assert_eq!(call("reminders.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        // clipboard: add, dedupe, search, pin
+        call("clipboard.add", &json!({"content":"hello"})).unwrap();
+        call("clipboard.add", &json!({"content":"hello"})).unwrap();
+        let cl = call("clipboard.list", &json!({})).unwrap();
+        assert_eq!(cl.as_array().unwrap().len(), 1, "duplicate should dedupe");
+        call("clipboard.add", &json!({"content":"world"})).unwrap();
+        let found = call("clipboard.list", &json!({"query":"wor"})).unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1);
+        let cid = found[0]["id"].as_i64().unwrap();
+        call("clipboard.pin", &json!({"id": cid})).unwrap();
+        call("clipboard.clear", &json!({})).unwrap();
+        let after = call("clipboard.list", &json!({})).unwrap();
+        assert_eq!(after.as_array().unwrap().len(), 1, "only pinned survives clear");
         let _ = std::fs::remove_file(&path);
     }
 }

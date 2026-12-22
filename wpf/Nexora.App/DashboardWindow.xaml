@@ -14,6 +14,7 @@
                 <Button x:Name="NavSystem" Content="System" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="system"/>
                 <Button x:Name="NavNotif" Content="Notifications" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="notif"/>
                 <Button x:Name="NavProd" Content="Productivity" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="prod"/>
+                <Button x:Name="NavClip" Content="Clipboard" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="clip"/>
                 <Button x:Name="NavSettings" Content="Settings" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="settings"/>
             </StackPanel>
         </Border>
@@ -72,6 +73,20 @@
                             <ItemsControl x:Name="NoteList"/>
                         </StackPanel>
                     </Grid>
+                </StackPanel>
+            </ScrollViewer>
+
+            <ScrollViewer x:Name="PageClip" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Clipboard" FontSize="22" FontWeight="Bold" Foreground="#FFF2F3F5"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,12">
+                        <TextBox x:Name="ClipSearch" Width="240" Style="{StaticResource Input}"
+                                 TextChanged="ClipSearch_Changed"
+                                 ToolTip="Tìm trong lịch sử clipboard"/>
+                        <Button Content="Xoá lịch sử" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="ClearClipboard"/>
+                        <Button Content="↻" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="RefreshClip"/>
+                    </StackPanel>
+                    <ItemsControl x:Name="ClipList"/>
                 </StackPanel>
             </ScrollViewer>
 
