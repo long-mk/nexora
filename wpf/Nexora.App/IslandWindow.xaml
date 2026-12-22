@@ -17,8 +17,8 @@
                 HorizontalAlignment="Center" VerticalAlignment="Top"
                 Width="160" Height="42"
                 CornerRadius="0,0,21,21"
-                Background="#FF0C0D10"
-                BorderBrush="#22FFFFFF" BorderThickness="1"
+                Background="{DynamicResource PillBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                 MouseLeftButtonUp="Pill_Click"
                 MouseRightButtonUp="Pill_RightClick"
                 MouseWheel="Pill_Wheel"
@@ -38,17 +38,18 @@
                 <!-- Header: dot + clock (+ nav when expanded) -->
                 <Grid Grid.Row="0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="9" Height="9" Fill="#FFFF5F67" Margin="0,0,9,0"/>
-                        <TextBlock x:Name="ClockText" Foreground="#FFF2F3F5" FontSize="14" FontWeight="SemiBold"
+                        <Ellipse x:Name="Dot" Width="9" Height="9" Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0"/>
+                        <TextBlock x:Name="ClockText" Foreground="{DynamicResource FgBrush}" FontSize="14" FontWeight="SemiBold"
                                    VerticalAlignment="Center" Text="--:--"/>
-                        <TextBlock x:Name="PeekLabel" Foreground="#FF9AA0A6" FontSize="11" VerticalAlignment="Center"
+                        <TextBlock x:Name="PeekLabel" Foreground="{DynamicResource MutedBrush}" FontSize="11" VerticalAlignment="Center"
                                    Margin="10,0,0,0" Visibility="Collapsed"/>
                     </StackPanel>
                     <StackPanel x:Name="Nav" Orientation="Horizontal" HorizontalAlignment="Right"
                                 VerticalAlignment="Center" Visibility="Collapsed">
-                        <TextBlock Text="‹" Foreground="#FF9AA0A6" FontSize="16" Margin="0,0,10,0"/>
-                        <TextBlock x:Name="SectionName" Text="Clock" Foreground="#FFF2F3F5" FontSize="12" FontWeight="SemiBold"/>
-                        <TextBlock Text="›" Foreground="#FF9AA0A6" FontSize="16" Margin="10,0,0,0"/>
+                        <TextBlock Text="‹" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="SectionGlyph" Text="🕒" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="SectionName" Text="Clock" Foreground="{DynamicResource FgBrush}" FontSize="12" FontWeight="SemiBold"/>
+                        <TextBlock Text="›" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="8,0,0,0"/>
                     </StackPanel>
                 </Grid>
 

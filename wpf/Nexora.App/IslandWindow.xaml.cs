@@ -133,6 +133,14 @@ public partial class IslandWindow : Window
         var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
         ClockText.Text = t.ToString(IsVertical ? "HH\nmm" : "HH:mm");
         if (_expanded && Sections[_section] == "System") RenderSection();
+
+        bool active = MusicPlayer.IsPlaying || ProdScheduler.TimerRunning || ProdScheduler.PomoRunning;
+        if (!active)
+        {
+            try { active = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32() > 0; }
+            catch { }
+        }
+        Dot.Opacity = active ? 1.0 : 0.32;
     }
 
     private void Pill_Click(object sender, MouseButtonEventArgs e)
@@ -243,8 +251,11 @@ public partial class IslandWindow : Window
         PeekLabel.Visibility = _peek && !_expanded ? Visibility.Visible : Visibility.Collapsed;
         PeekLabel.Text = _expanded ? "" : (CoreNative.AbiVersion() > 0 ? "NEXORA" : "");
         SectionName.Text = Sections[_section];
+        SectionGlyph.Text = Glyphs[_section];
         if (_expanded) RenderSection();
     }
+
+    private static readonly string[] Glyphs = { "🕒", "📊", "🎵", "📋", "🔔", "✅", "🖥️", "🔩", "📁" };
 
     private void RenderSection()
     {
@@ -382,8 +393,8 @@ public partial class IslandWindow : Window
 
     private void Animate(double w, double h)
     {
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(220);
+        var ease = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.18 };
+        var dur = TimeSpan.FromMilliseconds(240);
         Pill.BeginAnimation(WidthProperty, new DoubleAnimation(w, dur) { EasingFunction = ease });
         Pill.BeginAnimation(HeightProperty, new DoubleAnimation(h, dur) { EasingFunction = ease });
     }

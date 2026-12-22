@@ -10,6 +10,8 @@
         <SolidColorBrush x:Key="MutedBrush" Color="#FF9AA0A6"/>
         <SolidColorBrush x:Key="AccentBrush" Color="#FFFF6A00"/>
         <SolidColorBrush x:Key="BorderBrush" Color="#33FFFFFF"/>
+        <SolidColorBrush x:Key="PillBrush" Color="#F20C0D10"/>
+        <SolidColorBrush x:Key="NavSelBrush" Color="#33FF6A00"/>
 
         <Style x:Key="NavBtn" TargetType="Button">
             <Setter Property="HorizontalContentAlignment" Value="Left"/>

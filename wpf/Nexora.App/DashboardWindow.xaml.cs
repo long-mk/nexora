@@ -33,6 +33,7 @@ public partial class DashboardWindow : Window
     private void Show(string page)
     {
         _page = page;
+        HighlightNav(page);
         PageOverview.Visibility = On(page, "overview");
         PageSystem.Visibility = On(page, "system");
         PageHardware.Visibility = On(page, "hardware");
@@ -61,6 +62,13 @@ public partial class DashboardWindow : Window
     }
 
     private static Visibility On(string cur, string page) => cur == page ? Visibility.Visible : Visibility.Collapsed;
+
+    private void HighlightNav(string page)
+    {
+        var sel = (Brush)Application.Current.Resources["NavSelBrush"];
+        foreach (var b in new[] { NavOverview, NavSystem, NavHardware, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
+            b.Background = (string)b.Tag == page ? sel : Brushes.Transparent;
+    }
 
     private static JsonElement J(string op, string? arg = null)
     {
@@ -213,6 +221,7 @@ public partial class DashboardWindow : Window
         long ms = new DateTimeOffset(when).ToUnixTimeMilliseconds();
         CoreNative.Call("reminders.add", JsonSerializer.Serialize(new { body, remindAt = ms }));
         ReminderInput.Text = "";
+        ReminderInput.Focus();
         LoadReminders();
     }
 
@@ -221,18 +230,21 @@ public partial class DashboardWindow : Window
         NotifList.Items.Clear();
         foreach (var n in J("notifications.list", "{\"includeDismissed\":false}").EnumerateArray())
         {
+            bool read = n.TryGetProperty("read", out var rp) && rp.ValueKind == JsonValueKind.True;
             var row = new Border
             {
                 Background = CardBg,
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12),
                 Margin = new Thickness(0, 0, 0, 8),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Opacity = read ? 0.55 : 1.0,
             };
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = n.GetProperty("title").GetString(), Foreground = Fg, FontWeight = FontWeights.SemiBold });
+            sp.Children.Add(new TextBlock { Text = (read ? "" : "● ") + n.GetProperty("title").GetString(), Foreground = Fg, FontWeight = FontWeights.SemiBold });
             if (n.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
                 sp.Children.Add(new TextBlock { Text = body.GetString(), Foreground = Muted, FontSize = 12 });
             Grid.SetColumn(sp, 0);
@@ -243,8 +255,12 @@ public partial class DashboardWindow : Window
             Grid.SetColumn(del, 1);
             g.Children.Add(del);
             row.Child = g;
+            long mid = id; bool mread = read;
+            if (!mread) row.MouseLeftButtonUp += (_, _) => { CoreNative.Call("notifications.markRead", $"{{\"id\":{mid}}}"); LoadNotif(); };
             NotifList.Items.Add(row);
         }
+        if (NotifList.Items.Count == 0)
+            NotifList.Items.Add(new TextBlock { Text = "Không có thông báo nào.", Foreground = Muted, Margin = new Thickness(0, 4, 0, 0) });
     }
 
     private void MarkAllRead(object sender, RoutedEventArgs e) { CoreNative.Call("notifications.readAll"); LoadNotif(); }
@@ -301,8 +317,13 @@ public partial class DashboardWindow : Window
         if (t.Length == 0) return;
         CoreNative.Call("tasks.add", JsonSerializer.Serialize(new { title = t }));
         TaskInput.Text = "";
+        TaskInput.Focus();
         LoadProd();
     }
+
+    private void TaskInput_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) AddTask(this, new RoutedEventArgs()); }
+    private void NoteInput_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) AddNote(this, new RoutedEventArgs()); }
+    private void ReminderInput_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) AddReminder(this, new RoutedEventArgs()); }
 
     private void AddNote(object sender, RoutedEventArgs e)
     {
@@ -310,6 +331,7 @@ public partial class DashboardWindow : Window
         if (t.Length == 0) return;
         CoreNative.Call("notes.add", JsonSerializer.Serialize(new { body = t }));
         NoteInput.Text = "";
+        NoteInput.Focus();
         LoadProd();
     }
 
@@ -372,7 +394,8 @@ public partial class DashboardWindow : Window
             Grid.SetColumn(txt, 0);
             g.Children.Add(txt);
             var ops = new StackPanel { Orientation = Orientation.Horizontal };
-            ops.Children.Add(ClipBtn("Sao chép", () => { try { Clipboard.SetText(content); } catch { } }));
+            string clipText = content;
+            ops.Children.Add(ClipBtn("Sao chép", () => { try { Clipboard.SetText(clipText); } catch { } }));
             ops.Children.Add(ClipBtn(pinned ? "Bỏ ghim" : "Ghim", () => { CoreNative.Call("clipboard.pin", $"{{\"id\":{id}}}"); LoadClip(); }));
             ops.Children.Add(ClipBtn("Xoá", () => { CoreNative.Call("clipboard.delete", $"{{\"id\":{id}}}"); LoadClip(); }));
             Grid.SetColumn(ops, 1);
@@ -380,6 +403,8 @@ public partial class DashboardWindow : Window
             row.Child = g;
             ClipList.Items.Add(row);
         }
+        if (ClipList.Items.Count == 0)
+            ClipList.Items.Add(new TextBlock { Text = "Chưa có gì trong clipboard history.", Foreground = Muted });
     }
 
     private Button ClipBtn(string text, Action onClick)
@@ -587,6 +612,10 @@ public partial class DashboardWindow : Window
             var open = new Button { Content = "Mở", Style = (Style)FindResource("GhostBtn"), IsEnabled = exists };
             open.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
             ops.Children.Add(open);
+            var reveal = new Button { Content = "Thư mục", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0), IsEnabled = exists };
+            string rpath = path;
+            reveal.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{rpath}\""); } catch { } };
+            ops.Children.Add(reveal);
             var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
             del.Click += (_, _) => { CoreNative.Call("shelf.delete", $"{{\"id\":{id}}}"); LoadShelf(); };
             ops.Children.Add(del);
@@ -595,6 +624,8 @@ public partial class DashboardWindow : Window
             row.Child = g;
             ShelfList.Items.Add(row);
         }
+        if (ShelfList.Items.Count == 0)
+            ShelfList.Items.Add(new TextBlock { Text = "Kệ trống — kéo-thả file vào, hoặc bấm “Thêm file”.", Foreground = Muted });
     }
 
     private void AddShelfFiles(object sender, RoutedEventArgs e)

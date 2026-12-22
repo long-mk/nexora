@@ -21,6 +21,7 @@ public static class Theme
             Set(R, "FgBrush", "#FF15171A");
             Set(R, "MutedBrush", "#FF5B6168");
             Set(R, "BorderBrush", "#22000000");
+            Set(R, "PillBrush", "#F2FFFFFF");
         }
         else
         {
@@ -30,8 +31,16 @@ public static class Theme
             Set(R, "FgBrush", "#FFF2F3F5");
             Set(R, "MutedBrush", "#FF9AA0A6");
             Set(R, "BorderBrush", "#33FFFFFF");
+            Set(R, "PillBrush", "#F20C0D10");
         }
         Set(R, "AccentBrush", accent);
+        // Nav-selected = accent at ~20% alpha.
+        try
+        {
+            var a = (Color)ColorConverter.ConvertFromString(accent);
+            R["NavSelBrush"] = new SolidColorBrush(Color.FromArgb(0x33, a.R, a.G, a.B));
+        }
+        catch { }
     }
 
     private static void Set(ResourceDictionary R, string key, string hex)
