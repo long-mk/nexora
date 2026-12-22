@@ -13,7 +13,9 @@ namespace Nexora.App;
 public partial class IslandWindow : Window
 {
     private enum Edge { Top, Bottom, Left, Right }
+    private enum Align { Start, Center, End }
     private Edge _edge = Edge.Top;
+    private Align _align = Align.Center;
     private bool _expanded;
     private bool _peek;
     private int _section;
@@ -111,6 +113,7 @@ public partial class IslandWindow : Window
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         LoadEdge();
+        LoadSection();
         ApplyEdge();
         Tick();
         _timer.Start();
@@ -139,9 +142,25 @@ public partial class IslandWindow : Window
                     "right" => Edge.Right,
                     _ => Edge.Top,
                 };
+            if (doc.RootElement.TryGetProperty("island_align", out var av) && av.ValueKind == JsonValueKind.String)
+                _align = av.GetString() switch { "start" => Align.Start, "end" => Align.End, _ => Align.Center };
         }
         catch { /* keep default */ }
     }
+
+    private void LoadSection()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(CoreNative.Call("settings.get"));
+            if (doc.RootElement.TryGetProperty("island_section", out var v) && v.ValueKind == JsonValueKind.String
+                && int.TryParse(v.GetString(), out var s) && s >= 0 && s < Sections.Length)
+                _section = s;
+        }
+        catch { /* keep default */ }
+    }
+
+    private void SaveSection() => Settings.Set("island_section", _section.ToString());
 
     private void Tick()
     {
@@ -184,6 +203,8 @@ public partial class IslandWindow : Window
     {
         if (!_expanded) return;
         _section = (_section + (e.Delta < 0 ? 1 : Sections.Length - 1)) % Sections.Length;
+        SaveSection();
+        UpdateHeader();
         RenderSection();
     }
 
@@ -200,7 +221,7 @@ public partial class IslandWindow : Window
         foreach (var f in files)
             CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path = f, name = System.IO.Path.GetFileName(f) }));
         int idx = Array.IndexOf(Sections, "Shelf");
-        if (idx >= 0) _section = idx;
+        if (idx >= 0) { _section = idx; SaveSection(); }
         _expanded = true;
         _peek = false;
         SetState();
@@ -215,6 +236,12 @@ public partial class IslandWindow : Window
         AddItem(menu, "Đặt dưới", () => SetEdge(Edge.Bottom));
         AddItem(menu, "Đặt trái", () => SetEdge(Edge.Left));
         AddItem(menu, "Đặt phải", () => SetEdge(Edge.Right));
+        var corners = new MenuItem { Header = "Góc" };
+        AddSub(corners, "Trên · trái", () => SetCorner(Edge.Top, Align.Start));
+        AddSub(corners, "Trên · phải", () => SetCorner(Edge.Top, Align.End));
+        AddSub(corners, "Dưới · trái", () => SetCorner(Edge.Bottom, Align.Start));
+        AddSub(corners, "Dưới · phải", () => SetCorner(Edge.Bottom, Align.End));
+        menu.Items.Add(corners);
         menu.Items.Add(new Separator());
         AddItem(menu, "Thoát", () => Application.Current.Shutdown());
         menu.IsOpen = true;
@@ -244,18 +271,41 @@ public partial class IslandWindow : Window
         menu.Items.Add(mi);
     }
 
+    private static void AddSub(MenuItem parent, string text, Action onClick)
+    {
+        var mi = new MenuItem { Header = text };
+        mi.Click += (_, _) => onClick();
+        parent.Items.Add(mi);
+    }
+
     private void SetEdge(Edge edge)
     {
         _edge = edge;
+        _align = Align.Center;
         ApplyEdge();
-        string key = edge switch
+        SavePlacement();
+    }
+
+    private void SetCorner(Edge edge, Align align)
+    {
+        _edge = edge;
+        _align = align;
+        ApplyEdge();
+        SavePlacement();
+    }
+
+    private void SavePlacement()
+    {
+        string key = _edge switch
         {
             Edge.Bottom => "bottom",
             Edge.Left => "left",
             Edge.Right => "right",
             _ => "top",
         };
+        string a = _align switch { Align.Start => "start", Align.End => "end", _ => "center" };
         CoreNative.Call("settings.set", JsonSerializer.Serialize(new { key = "island_edge", value = key }));
+        CoreNative.Call("settings.set", JsonSerializer.Serialize(new { key = "island_align", value = a }));
     }
 
     private void SetState()
@@ -266,9 +316,14 @@ public partial class IslandWindow : Window
         SectionBody.Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed;
         PeekLabel.Visibility = _peek && !_expanded ? Visibility.Visible : Visibility.Collapsed;
         PeekLabel.Text = _expanded ? "" : (CoreNative.AbiVersion() > 0 ? "NEXORA" : "");
+        UpdateHeader();
+        if (_expanded) RenderSection();
+    }
+
+    private void UpdateHeader()
+    {
         SectionName.Text = Sections[_section];
         SectionGlyph.Text = Glyphs[_section];
-        if (_expanded) RenderSection();
     }
 
     private static readonly string[] Glyphs = { "\uE823", "\uE9D9", "\uEC4F", "\uE77F", "\uEA8F", "\uE73E", "\uE7F4", "\uE950", "\uE8B7" };
@@ -418,26 +473,31 @@ public partial class IslandWindow : Window
     private void ApplyEdge()
     {
         var wa = SystemParameters.WorkArea;
+        double AlignH() => _align switch { Align.Start => wa.X, Align.End => wa.Right - Width, _ => wa.X + (wa.Width - Width) / 2 };
+        double AlignV() => _align switch { Align.Start => wa.Y, Align.End => wa.Bottom - Height, _ => wa.Y + (wa.Height - Height) / 2 };
+        HorizontalAlignment PillH() => _align switch { Align.Start => HorizontalAlignment.Left, Align.End => HorizontalAlignment.Right, _ => HorizontalAlignment.Center };
+        VerticalAlignment PillV() => _align switch { Align.Start => VerticalAlignment.Top, Align.End => VerticalAlignment.Bottom, _ => VerticalAlignment.Center };
+
         switch (_edge)
         {
             case Edge.Bottom:
-                Left = wa.X + (wa.Width - Width) / 2; Top = wa.Bottom - Height;
-                Pill.HorizontalAlignment = HorizontalAlignment.Center; Pill.VerticalAlignment = VerticalAlignment.Bottom;
+                Left = AlignH(); Top = wa.Bottom - Height;
+                Pill.HorizontalAlignment = PillH(); Pill.VerticalAlignment = VerticalAlignment.Bottom;
                 Pill.CornerRadius = new CornerRadius(21, 21, 0, 0);
                 break;
             case Edge.Left:
-                Left = wa.X; Top = wa.Y + (wa.Height - Height) / 2;
-                Pill.HorizontalAlignment = HorizontalAlignment.Left; Pill.VerticalAlignment = VerticalAlignment.Center;
+                Left = wa.X; Top = AlignV();
+                Pill.HorizontalAlignment = HorizontalAlignment.Left; Pill.VerticalAlignment = PillV();
                 Pill.CornerRadius = new CornerRadius(0, 21, 21, 0);
                 break;
             case Edge.Right:
-                Left = wa.Right - Width; Top = wa.Y + (wa.Height - Height) / 2;
-                Pill.HorizontalAlignment = HorizontalAlignment.Right; Pill.VerticalAlignment = VerticalAlignment.Center;
+                Left = wa.Right - Width; Top = AlignV();
+                Pill.HorizontalAlignment = HorizontalAlignment.Right; Pill.VerticalAlignment = PillV();
                 Pill.CornerRadius = new CornerRadius(21, 0, 0, 21);
                 break;
             default: // Top
-                Left = wa.X + (wa.Width - Width) / 2; Top = wa.Y;
-                Pill.HorizontalAlignment = HorizontalAlignment.Center; Pill.VerticalAlignment = VerticalAlignment.Top;
+                Left = AlignH(); Top = wa.Y;
+                Pill.HorizontalAlignment = PillH(); Pill.VerticalAlignment = VerticalAlignment.Top;
                 Pill.CornerRadius = new CornerRadius(0, 0, 21, 21);
                 break;
         }
