@@ -12,9 +12,13 @@
                 <TextBlock Text="NEXORA" Foreground="{DynamicResource FgBrush}" FontSize="18" FontWeight="Bold" Margin="6,4,0,16"/>
                 <Button x:Name="NavOverview" Content="Overview" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="overview"/>
                 <Button x:Name="NavSystem" Content="System" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="system"/>
+                <Button x:Name="NavHardware" Content="Hardware" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="hardware"/>
                 <Button x:Name="NavNotif" Content="Notifications" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="notif"/>
                 <Button x:Name="NavProd" Content="Productivity" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="prod"/>
+                <Button x:Name="NavReminders" Content="Reminders" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="reminders"/>
                 <Button x:Name="NavClip" Content="Clipboard" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="clip"/>
+                <Button x:Name="NavScreen" Content="Screen Tools" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="screen"/>
+                <Button x:Name="NavMusic" Content="Music" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="music"/>
                 <Button x:Name="NavSettings" Content="Settings" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="settings"/>
             </StackPanel>
         </Border>
@@ -34,6 +38,16 @@
                     <TextBlock Text="System" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
                     <WrapPanel x:Name="SystemCards" Margin="0,16,0,0"/>
                     <Button Content="↻ Làm mới" Style="{StaticResource GhostBtn}" Margin="0,16,0,0" HorizontalAlignment="Left" Click="RefreshSystem"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <ScrollViewer x:Name="PageHardware" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Hardware" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+                    <WrapPanel x:Name="HwCards" Margin="0,16,0,0"/>
+                    <TextBlock Text="Ổ đĩa" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" Margin="0,16,0,8"/>
+                    <ItemsControl x:Name="DiskList"/>
+                    <Button Content="↻ Làm mới" Style="{StaticResource GhostBtn}" Margin="0,16,0,0" HorizontalAlignment="Left" Click="RefreshHardware"/>
                 </StackPanel>
             </ScrollViewer>
 
@@ -76,6 +90,19 @@
                 </StackPanel>
             </ScrollViewer>
 
+            <ScrollViewer x:Name="PageReminders" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Reminders" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,12">
+                        <TextBox x:Name="ReminderInput" Width="220" Style="{StaticResource Input}"/>
+                        <DatePicker x:Name="ReminderDate" Margin="8,0,0,0" Width="150"/>
+                        <ComboBox x:Name="ReminderTime" Width="90" Margin="6,0,0,0"/>
+                        <Button Content="Thêm" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="AddReminder"/>
+                    </StackPanel>
+                    <ItemsControl x:Name="ReminderList"/>
+                </StackPanel>
+            </ScrollViewer>
+
             <ScrollViewer x:Name="PageClip" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <TextBlock Text="Clipboard" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
@@ -87,6 +114,35 @@
                         <Button Content="↻" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="RefreshClip"/>
                     </StackPanel>
                     <ItemsControl x:Name="ClipList"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <ScrollViewer x:Name="PageScreen" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Screen Tools" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,12">
+                        <Button Content="📷 Chụp màn hình" Style="{StaticResource GhostBtn}" Click="CaptureScreen"/>
+                        <Button Content="Mở thư mục" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="OpenShotFolder"/>
+                        <Button Content="Xoá tất cả" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="ClearShots"/>
+                    </StackPanel>
+                    <TextBlock x:Name="ShotHint" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,8"/>
+                    <ItemsControl x:Name="ShotList"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <ScrollViewer x:Name="PageMusic" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Music" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+                    <Border Background="{DynamicResource CardBrush}" CornerRadius="12" Padding="20" Margin="0,16,0,0" MaxWidth="520" HorizontalAlignment="Left">
+                        <StackPanel>
+                            <TextBlock x:Name="MusicStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12"/>
+                            <TextBlock x:Name="MusicTitle" Foreground="{DynamicResource FgBrush}" FontSize="22" FontWeight="Bold" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="MusicArtist" Foreground="{DynamicResource FgBrush}" FontSize="15" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="MusicAlbum" Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="MusicSource" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,10,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <Button Content="↻ Làm mới" Style="{StaticResource GhostBtn}" Margin="0,16,0,0" HorizontalAlignment="Left" Click="RefreshMusic"/>
                 </StackPanel>
             </ScrollViewer>
 

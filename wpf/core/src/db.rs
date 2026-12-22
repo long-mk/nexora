@@ -42,7 +42,9 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              remind_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS clipboard_items(
              id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'text',
-             content TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);",
+             content TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS screenshots(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, created_at INTEGER NOT NULL);",
     )
     .map_err(|e| format!("migrate: {e}"))?;
     seed_modules(conn);
@@ -354,6 +356,42 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
+        "screenshots.add" => {
+            let path = arg["path"].as_str().ok_or("path required")?;
+            if path.trim().is_empty() {
+                return Err("path trống".into());
+            }
+            conn.execute(
+                "INSERT INTO screenshots(path, created_at) VALUES (?1,?2)",
+                params![path, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "screenshots.list" => {
+            let mut st = conn
+                .prepare("SELECT id, path, created_at FROM screenshots ORDER BY id DESC LIMIT 200")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?, "path": r.get::<_, String>(1)?,
+                        "createdAt": r.get::<_, i64>(2)?,
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().collect()))
+        }
+        "screenshots.delete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("DELETE FROM screenshots WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "screenshots.clear" => {
+            conn.execute("DELETE FROM screenshots", []).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
         _ => Err(format!("unknown op: {op}")),
     }
 }
@@ -409,6 +447,13 @@ mod tests {
         call("clipboard.clear", &json!({})).unwrap();
         let after = call("clipboard.list", &json!({})).unwrap();
         assert_eq!(after.as_array().unwrap().len(), 1, "only pinned survives clear");
+        // screenshots
+        call("screenshots.add", &json!({"path":"C:/shots/a.png"})).unwrap();
+        call("screenshots.add", &json!({"path":"C:/shots/b.png"})).unwrap();
+        assert_eq!(call("screenshots.list", &json!({})).unwrap().as_array().unwrap().len(), 2);
+        let sid = call("screenshots.list", &json!({})).unwrap()[0]["id"].as_i64().unwrap();
+        call("screenshots.delete", &json!({"id": sid})).unwrap();
+        assert_eq!(call("screenshots.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 }

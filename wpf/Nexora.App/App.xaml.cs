@@ -36,10 +36,14 @@ public partial class App : Application
         Theme.Apply();
         Autostart.ApplyFromSettings();
         ClipboardMonitor.Start();
+        MusicMonitor.Start();
 
         Island = new IslandWindow();
         Island.Show();
         SetupTray();
+
+        if (Environment.GetEnvironmentVariable("NEXORA_CAPTURE") == "1")
+            ScreenCapture.CapturePrimary();
     }
 
     private void SetupTray()

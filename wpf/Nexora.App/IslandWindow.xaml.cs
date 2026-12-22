@@ -40,7 +40,7 @@ public partial class IslandWindow : Window
         ApplyEdge();
         Tick();
         _timer.Start();
-        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") == "1") ShowDashboard();
+        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") is { Length: > 0 } d) ShowDashboard(d == "1" ? null : d);
     }
 
     private void LoadEdge()
@@ -99,7 +99,7 @@ public partial class IslandWindow : Window
     private void Pill_RightClick(object sender, MouseButtonEventArgs e)
     {
         var menu = new ContextMenu();
-        AddItem(menu, "Mở Dashboard", ShowDashboard);
+        AddItem(menu, "Mở Dashboard", () => ShowDashboard());
         menu.Items.Add(new Separator());
         AddItem(menu, "Đặt trên", () => SetEdge(Edge.Top));
         AddItem(menu, "Đặt dưới", () => SetEdge(Edge.Bottom));
@@ -112,7 +112,7 @@ public partial class IslandWindow : Window
     }
 
     private DashboardWindow? _dash;
-    public void ShowDashboard()
+    public void ShowDashboard(string? page = null)
     {
         if (_dash is null)
         {
@@ -124,6 +124,7 @@ public partial class IslandWindow : Window
         {
             _dash.Activate();
         }
+        if (!string.IsNullOrEmpty(page)) _dash.Navigate(page);
     }
 
     private static void AddItem(ContextMenu menu, string text, Action onClick)
@@ -181,6 +182,31 @@ public partial class IslandWindow : Window
                 }
                 else AddLine("Không đọc được metrics", 12, true);
                 break;
+            case "Hardware":
+                {
+                    using var doc = JsonDocument.Parse(CoreNative.Call("hardware.info"));
+                    var r = doc.RootElement;
+                    AddLine(r.GetProperty("cpuBrand").GetString() ?? "—", 12, false);
+                    AddLine($"{r.GetProperty("physicalCores").GetInt32()}C / {r.GetProperty("logicalCores").GetInt32()}T", 12, false);
+                    long mt = r.GetProperty("memTotal").GetInt64(), mu = r.GetProperty("memUsed").GetInt64();
+                    AddLine($"RAM {mu / 1073741824.0:F1}/{mt / 1073741824.0:F0} GB", 12, false);
+                    break;
+                }
+            case "Notifications":
+                {
+                    int n = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32();
+                    AddLine($"{n} thông báo chưa đọc", 13, false);
+                    break;
+                }
+            case "Productivity":
+                {
+                    int open = 0;
+                    using (var doc = JsonDocument.Parse(CoreNative.Call("tasks.list")))
+                        foreach (var t in doc.RootElement.EnumerateArray())
+                            if (!t.GetProperty("done").GetBoolean()) open++;
+                    AddLine($"{open} việc đang mở", 13, false);
+                    break;
+                }
             case "Clipboard":
                 {
                     int shown = 0;
@@ -194,6 +220,40 @@ public partial class IslandWindow : Window
                         }
                     }
                     if (shown == 0) AddLine("Chưa có gì", 12, true);
+                    break;
+                }
+            case "Screen":
+                {
+                    int cnt = 0; string last = "";
+                    using (var doc = JsonDocument.Parse(CoreNative.Call("screenshots.list")))
+                    {
+                        foreach (var s in doc.RootElement.EnumerateArray())
+                        {
+                            if (cnt == 0)
+                            {
+                                long at = s.GetProperty("createdAt").GetInt64();
+                                last = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime.ToString("dd/MM HH:mm");
+                            }
+                            cnt++;
+                        }
+                    }
+                    AddLine($"{cnt} ảnh chụp", 13, false);
+                    if (last.Length > 0) AddLine($"gần nhất: {last}", 11, true);
+                    break;
+                }
+            case "Music":
+                {
+                    var np = MusicMonitor.Current;
+                    if (np is null || string.IsNullOrEmpty(np.Title))
+                    {
+                        AddLine("Không có gì đang phát", 12, false);
+                    }
+                    else
+                    {
+                        AddLine(np.Title.Length > 34 ? np.Title[..34] + "…" : np.Title, 13, false);
+                        AddLine(np.Artist.Length > 34 ? np.Artist[..34] + "…" : np.Artist, 12, true);
+                        AddLine($"{np.Status} · {np.Source}", 11, true);
+                    }
                     break;
                 }
             default:

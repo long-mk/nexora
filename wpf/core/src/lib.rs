@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use sysinfo::System;
+use sysinfo::{Disks, System};
 
 mod db;
 
@@ -224,7 +224,45 @@ fn route(op: &str, arg: &Value) -> Result<Value, String> {
         }
         return Err("metrics failed".into());
     }
+    if op == "hardware.info" {
+        return Ok(hardware_info());
+    }
     db::call(op, arg)
+}
+
+fn hardware_info() -> Value {
+    let mut sys = System::new();
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    let cpus = sys.cpus();
+    let brand = cpus.first().map(|c| c.brand().to_string()).unwrap_or_default();
+    let vendor = cpus.first().map(|c| c.vendor_id().to_string()).unwrap_or_default();
+    let freq = cpus.first().map(|c| c.frequency()).unwrap_or(0);
+    let logical = cpus.len();
+    let physical = sys.physical_core_count().unwrap_or(0);
+    let arch = System::cpu_arch();
+    let os_name = System::name().map(|s| s.to_string()).unwrap_or_default();
+    let os_ver = System::os_version().map(|s| s.to_string()).unwrap_or_default();
+    let host = System::host_name().map(|s| s.to_string()).unwrap_or_default();
+    let disks: Vec<Value> = Disks::new_with_refreshed_list()
+        .iter()
+        .map(|d| {
+            json!({
+                "name": d.name().to_string_lossy().to_string(),
+                "mount": d.mount_point().to_string_lossy().to_string(),
+                "fs": d.file_system().to_string_lossy().to_string(),
+                "total": d.total_space(),
+                "free": d.available_space(),
+            })
+        })
+        .collect();
+    json!({
+        "cpuBrand": brand, "cpuVendor": vendor, "cpuFreqMhz": freq,
+        "logicalCores": logical, "physicalCores": physical,
+        "cpuArch": arch, "osName": os_name, "osVersion": os_ver, "hostname": host,
+        "memTotal": sys.total_memory(), "memUsed": sys.used_memory(),
+        "disks": disks,
+    })
 }
 
 fn to_c(v: Value) -> *mut c_char {
@@ -265,5 +303,16 @@ mod tests {
         assert!(m.mem_total > 0, "total memory should be real");
         assert!(m.uptime_secs > 0, "uptime should be real");
         println!("REAL metrics cpu={:.1} mem={}/{}MB", m.cpu, m.mem_used / 1048576, m.mem_total / 1048576);
+    }
+
+    #[test]
+    fn hardware_real() {
+        let h = hardware_info();
+        assert!(h["logicalCores"].as_u64().unwrap() > 0, "logical cores should be real");
+        assert!(h["memTotal"].as_u64().unwrap() > 0, "memory should be real");
+        assert!(!h["cpuBrand"].as_str().unwrap().is_empty(), "cpu brand should be real");
+        println!("REAL hardware {} / {} cores / {} disks",
+            h["cpuBrand"].as_str().unwrap(), h["logicalCores"].as_u64().unwrap(),
+            h["disks"].as_array().unwrap().len());
     }
 }
