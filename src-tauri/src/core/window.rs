@@ -49,6 +49,18 @@ pub fn position_island_top_center(island: &WebviewWindow) {
     place_island(island, "top", (size.width as f64 / scale) as u32, (size.height as f64 / scale) as u32);
 }
 
+/// Re-anchor the Island to its edge WITHOUT changing its size (fixes a small position drift
+/// after another window opens, without the visible "jump" that resizing causes).
+pub fn reposition_island(app: &AppHandle, edge: &str) {
+    if let Some(island) = app.get_webview_window("island") {
+        let scale = island.scale_factor().unwrap_or(1.0);
+        let s = island.outer_size().unwrap_or(PhysicalSize::new(168, 48));
+        let w = (s.width as f64 / scale) as u32;
+        let h = (s.height as f64 / scale) as u32;
+        place_island(&island, edge, w, h);
+    }
+}
+
 /// Show an existing Dashboard, or create it once (single-instance).
 pub fn open_dashboard_window(app: &AppHandle) {
     if let Some(existing) = app.get_webview_window("dashboard") {
@@ -68,11 +80,27 @@ pub fn open_dashboard_window(app: &AppHandle) {
     .resizable(true)
     .decorations(true)
     .always_on_top(false)
+    .background_color(tauri::window::Color(16, 17, 20, 255))
     .center();
 
     if let Err(err) = builder.build() {
         // Never claim success silently — log for diagnostics.
         eprintln!("[NEXORA] failed to open dashboard window: {err}");
+    }
+}
+
+/// Toggle the Dashboard by hiding/showing (keeps the webview alive → instant, reliable reopen;
+/// destroy/recreate could leave a blank window on some GPU/remote setups).
+pub fn toggle_dashboard(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("dashboard") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+        } else {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    } else {
+        open_dashboard_window(app);
     }
 }
 

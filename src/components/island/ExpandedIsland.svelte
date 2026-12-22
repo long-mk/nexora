@@ -30,12 +30,22 @@
 
   onMount(() => {
     if (el && typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => island.setSize(el!.offsetHeight));
+      let raf = 0;
+      ro = new ResizeObserver(() => {
+        // Coalesce bursts (async thumbnail loads) into one resize per frame.
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          if (el) island.setSize(el.offsetHeight);
+        });
+      });
       ro.observe(el);
       island.setSize(el.offsetHeight);
     }
   });
-  onDestroy(() => ro?.disconnect());
+  onDestroy(() => {
+    ro?.disconnect();
+  });
 
   // Mouse wheel / two-finger trackpad switches sections along the dominant axis.
   function onWheel(e: WheelEvent) {
@@ -101,10 +111,9 @@
     flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
-    background: color-mix(in srgb, var(--nx-island) 90%, transparent);
+    background: var(--nx-island);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: var(--nx-radius-island);
-    backdrop-filter: blur(var(--nx-blur));
     color: var(--nx-text);
   }
   .hd { display: flex; align-items: center; gap: 6px; }

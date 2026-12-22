@@ -128,19 +128,45 @@ impl Db {
                  work_secs  INTEGER NOT NULL,
                  completed  INTEGER NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS screenshot_items (
-                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                 path       TEXT NOT NULL,
-                 width      INTEGER NOT NULL DEFAULT 0,
-                 height     INTEGER NOT NULL DEFAULT 0,
-                 created_at INTEGER NOT NULL,
-                 ocr_text   TEXT,
-                 ocr_lang   TEXT
-             );
-             INSERT INTO schema_version (version)
-                 SELECT 6 WHERE NOT EXISTS (SELECT 1 FROM schema_version);",
-        )
-        .map_err(|e| format!("migrate: {e}"))?;
+               CREATE TABLE IF NOT EXISTS screenshot_items (
+                   id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                   path       TEXT NOT NULL,
+                   width      INTEGER NOT NULL DEFAULT 0,
+                   height     INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   ocr_text   TEXT,
+                   ocr_lang   TEXT,
+                   permanent  INTEGER NOT NULL DEFAULT 0,
+                   trashed    INTEGER NOT NULL DEFAULT 0
+               );
+               INSERT INTO schema_version (version)
+                   SELECT 7 WHERE NOT EXISTS (SELECT 1 FROM schema_version);",
+         )
+         .map_err(|e| format!("migrate: {e}"))?;
+        // Idempotent column add for DBs created before the permanent/temp screenshot split.
+        let has_permanent: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('screenshot_items') WHERE name = 'permanent'")
+            .and_then(|mut s| Ok(s.exists([]).unwrap_or(false)))
+            .unwrap_or(false);
+        if !has_permanent {
+            conn.execute(
+                "ALTER TABLE screenshot_items ADD COLUMN permanent INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("migrate permanent: {e}"))?;
+        }
+        // Idempotent column add for DBs created before the NEXORA trash feature.
+        let has_trashed: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('screenshot_items') WHERE name = 'trashed'")
+            .and_then(|mut s| Ok(s.exists([]).unwrap_or(false)))
+            .unwrap_or(false);
+        if !has_trashed {
+            conn.execute(
+                "ALTER TABLE screenshot_items ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("migrate trashed: {e}"))?;
+        }
         Ok(())
     }
 

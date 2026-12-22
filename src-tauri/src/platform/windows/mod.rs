@@ -1,3 +1,4 @@
 pub mod audio;
-pub mod ocr;
+pub mod folders;
+pub mod recycle;
 pub mod settings;

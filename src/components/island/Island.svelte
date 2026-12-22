@@ -32,13 +32,12 @@
     width: 100%;
     height: 100%;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--nx-island) 82%, transparent);
+    background: var(--nx-island);
     border: 1px solid color-mix(in srgb, var(--nx-accent) 40%, transparent);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    backdrop-filter: blur(var(--nx-blur));
   }
   .ndot {
     width: 22px;

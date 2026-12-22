@@ -6,6 +6,7 @@
   import { modules } from "./lib/stores/modules.svelte";
   import { island } from "./lib/stores/island.svelte";
   import { metrics } from "./lib/stores/metrics.svelte";
+  import { screentools } from "./lib/stores/screentools.svelte";
   import { EVENTS, type SystemTickPayload, type SystemMetricsPayload } from "./lib/eventBus";
   import Island from "./components/island/Island.svelte";
   import Dashboard from "./components/dashboard/Dashboard.svelte";
@@ -16,6 +17,7 @@
   let unlistenMetrics: (() => void) | undefined;
   let unlistenSettings: (() => void) | undefined;
   let unlistenModules: (() => void) | undefined;
+  let unlistenShot: (() => void) | undefined;
 
   onMount(async () => {
     try {
@@ -25,11 +27,21 @@
       view = "island";
     }
 
-    await Promise.all([settings.load(), modules.load(), metrics.init()]);
+    // Load each source independently so one failure can never blank the whole window
+    // (a rejected Promise.all previously left `ready` false → blank dashboard).
+    try { await settings.load(); } catch (e) { console.error("[NEXORA] settings load", e); }
+    try { await modules.load(); } catch (e) { console.error("[NEXORA] modules load", e); }
+    try { await metrics.init(); } catch (e) { console.error("[NEXORA] metrics init", e); }
     ready = true;
     // Match the window to the persisted island size (backend opens a fixed default).
-    if (view === "island") await island.applySize();
-    if (view === "island") await island.refreshActivity();
+    if (view === "island") {
+      try {
+        await island.applySize();
+        await island.refreshActivity();
+      } catch (e) {
+        console.error("[NEXORA] island init", e);
+      }
+    }
 
     try {
       unlisten = await listen<SystemTickPayload>(EVENTS.systemTick, (e) => {
@@ -46,11 +58,17 @@
       // stores, so when one window changes a setting we must reload + re-apply in the other.
       unlistenSettings = await listen(EVENTS.settingsChanged, async () => {
         await settings.reload();
-        if (view === "island") await island.applySize();
+        if (view === "island") {
+          await island.applySize();
+          await island.refreshSection();
+        }
       });
       unlistenModules = await listen(EVENTS.modulesChanged, async () => {
         await modules.load();
         if (view === "island") await island.refreshSection();
+      });
+      unlistenShot = await listen(EVENTS.screenshotAdded, () => {
+        void screentools.load();
       });
     } catch {
       /* non-Tauri preview: clock falls back to local time, metrics stay cached-only */
@@ -62,6 +80,7 @@
     unlistenMetrics?.();
     unlistenSettings?.();
     unlistenModules?.();
+    unlistenShot?.();
   });
 </script>
 

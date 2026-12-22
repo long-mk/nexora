@@ -58,6 +58,8 @@ export const api = {
     invoke<HotkeyInfo>("set_hotkey", { slot, combo }),
 
   openDashboard: () => invoke<void>("open_dashboard"),
+  toggleDashboard: () => invoke<void>("toggle_dashboard"),
+  repositionIsland: (edge: string) => invoke<void>("reposition_island", { edge }),
   toggleIsland: () => invoke<void>("toggle_island"),
   islandResize: (width: number, height: number, edge: string) =>
     invoke<void>("island_resize", { width, height, edge }),
@@ -81,7 +83,7 @@ export const api = {
     invoke<void>("clipboard_pin", { id, pinned }),
   clipboardDelete: (id: number) => invoke<void>("clipboard_delete", { id }),
   clipboardClear: (keepPinned: boolean) =>
-    invoke<void>("clipboard_clear", { keep_pinned: keepPinned }),
+    invoke<void>("clipboard_clear", { keepPinned }),
   clipboardImageData: (id: number) =>
     invoke<ClipboardImageData | null>("clipboard_image_data", { id }),
   clipboardCopy: (id: number) => invoke<void>("clipboard_copy", { id }),
@@ -128,7 +130,7 @@ export const api = {
   // Notifications (Phase 4)
   notificationsList: (includeDismissed?: boolean) =>
     invoke<Notification[]>("notifications_list", {
-      include_dismissed: includeDismissed ?? null,
+      includeDismissed: includeDismissed ?? null,
     }),
   notificationsUnread: () => invoke<number>("notifications_unread"),
   notificationsMarkRead: (id: number) => invoke<void>("notifications_mark_read", { id }),
@@ -159,22 +161,25 @@ export const api = {
   notesDelete: (id: number) => invoke<void>("notes_delete", { id }),
   tasksList: () => invoke<Task[]>("tasks_list"),
   tasksAdd: (title: string, priority?: number, dueAt?: number | null) =>
-    invoke<number>("tasks_add", { title, priority: priority ?? null, due_at: dueAt ?? null }),
+    invoke<number>("tasks_add", { title, priority: priority ?? null, dueAt: dueAt ?? null }),
   tasksToggle: (id: number) => invoke<void>("tasks_toggle", { id }),
   tasksDelete: (id: number) => invoke<void>("tasks_delete", { id }),
   remindersList: () => invoke<Reminder[]>("reminders_list"),
   remindersAdd: (body: string, remindAt: number) =>
-    invoke<number>("reminders_add", { body, remind_at: remindAt }),
+    invoke<number>("reminders_add", { body, remindAt }),
   remindersComplete: (id: number) => invoke<void>("reminders_complete", { id }),
   remindersDelete: (id: number) => invoke<void>("reminders_delete", { id }),
 
-  // Screen Tools / OCR (Phase 6)
+  // Screen Tools (mirror mode: reads the OS Screenshots folder)
   stList: () => invoke<ScreenshotItem[]>("st_list"),
-  stCapture: () => invoke<number>("st_capture"),
-  stImport: (path: string) => invoke<number>("st_import", { path }),
-  stOcr: (id: number, lang: string) => invoke<string>("st_ocr", { id, lang }),
-  stImage: (id: number) => invoke<string | null>("st_image", { id }),
-  stDelete: (id: number) => invoke<void>("st_delete", { id }),
-  stClear: () => invoke<void>("st_clear"),
-  stLanguages: () => invoke<string[]>("st_languages"),
+  stScreenshotsDir: () => invoke<string>("st_screenshots_dir"),
+  stImage: (path: string) => invoke<string | null>("st_image", { path }),
+  stThumb: (path: string, maxW = 420) => invoke<string | null>("st_thumb", { path, maxW }),
+  stTrash: (path: string) => invoke<void>("st_trash", { path }),
+  stImport: (path: string) => invoke<void>("st_import", { path }),
+  stGetRetentionDays: () => invoke<number>("st_get_retention_days"),
+  stSetRetentionDays: (days: number) => invoke<void>("st_set_retention_days", { days }),
+
+  // Island section visibility now follows Modules; open a specific Dashboard tab from the Island.
+  openDashboardTab: (tab: string) => invoke<void>("open_dashboard_tab", { tab }),
 };

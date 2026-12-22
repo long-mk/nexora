@@ -14,6 +14,8 @@ export const EVENTS = {
   musicState: "music://playback-state-changed",
   notificationReceived: "notifications://received",
   prodState: "productivity://state",
+  screenshotAdded: "screenshot://added",
+  dashboardTab: "dashboard://tab",
 } as const;
 
 export interface SystemTickPayload {

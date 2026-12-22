@@ -1,97 +1,101 @@
-//! Screen Tools (Phase 6): receive screenshots from the clipboard, import image files,
-//! keep a recent shelf, preview, and run real Windows OCR (Vietnamese/English).
+//! Screen Tools (mirror mode): Screen Tools reads the OS **Screenshots folder directly** so there
+//! is exactly ONE copy of each screenshot (the file Windows/Snipping already saved). No separate
+//! AppData copy, no clipboard capture, no fragile "find the original" matching → portable on any
+//! machine. Deleting a shot moves that real file to the Windows Recycle Bin (recoverable).
 //!
-//! Per the plan, NEXORA does NOT rebuild OS screenshot capture (Win+Shift+S exists) — it
-//! receives images already on the clipboard or imported by the user. OCR results are stored
-//! per item; failures surface honestly. CRUD is pure over `&Connection` for unit tests.
+//! The folder is resolved via FOLDERID_Screenshots (see platform::windows::folders) → correct per
+//! machine (e.g. OneDrive-redirected). Helpers are pure over a directory path for unit tests.
 
-use std::path::Path;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rusqlite::{params, Connection};
+use image::ImageFormat;
 use serde::Serialize;
 
-use crate::platform::windows::ocr;
+const IMG_EXT: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "webp"];
+
+fn is_image(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    IMG_EXT.contains(&ext.as_str())
+}
+
+fn mtime_ms(p: &Path) -> i64 {
+    p.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Serialize, Clone, Debug)]
-pub struct ScreenshotItem {
-    pub id: i64,
+pub struct ShotFile {
     pub path: String,
+    pub name: String,
+    pub created_at: i64,
     pub width: i64,
     pub height: i64,
-    pub created_at: i64,
-    pub ocr_text: Option<String>,
-    pub ocr_lang: Option<String>,
 }
 
-pub fn add(conn: &Connection, path: &str, w: i64, h: i64, now: i64) -> Result<i64, String> {
-    conn.execute(
-        "INSERT INTO screenshot_items (path, width, height, created_at, ocr_text, ocr_lang)
-         VALUES (?1, ?2, ?3, ?4, NULL, NULL)",
-        params![path, w, h, now],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(conn.last_insert_rowid())
-}
-
-pub fn list(conn: &Connection, limit: i64) -> Result<Vec<ScreenshotItem>, String> {
-    let mut stmt = conn
-        .prepare("SELECT id, path, width, height, created_at, ocr_text, ocr_lang FROM screenshot_items ORDER BY id DESC LIMIT ?1")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![limit], |r| {
-            Ok(ScreenshotItem {
-                id: r.get(0)?,
-                path: r.get(1)?,
-                width: r.get(2)?,
-                height: r.get(3)?,
-                created_at: r.get(4)?,
-                ocr_text: r.get(5)?,
-                ocr_lang: r.get(6)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(rows.flatten().collect())
-}
-
-pub fn get_path(conn: &Connection, id: i64) -> Result<Option<String>, String> {
-    Ok(conn
-        .query_row("SELECT path FROM screenshot_items WHERE id = ?1", params![id], |r| r.get(0))
-        .ok())
-}
-
-pub fn set_ocr(conn: &Connection, id: i64, text: &str, lang: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE screenshot_items SET ocr_text = ?1, ocr_lang = ?2 WHERE id = ?3",
-        params![text, lang, id],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn delete(conn: &Connection, id: i64) -> Result<Option<String>, String> {
-    let path = get_path(conn, id)?;
-    conn.execute("DELETE FROM screenshot_items WHERE id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    Ok(path)
-}
-
-pub fn clear(conn: &Connection) -> Result<Vec<String>, String> {
-    let mut paths = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare("SELECT path FROM screenshot_items")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        for r in rows.flatten() {
-            paths.push(r);
+/// List image files in `dir`, newest first, capped at `limit`.
+pub fn list_shots(dir: &Path, limit: usize) -> Vec<ShotFile> {
+    let mut v = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_file() || !is_image(&p) {
+                continue;
+            }
+            let (w, h) = image::image_dimensions(&p).unwrap_or((0, 0));
+            v.push(ShotFile {
+                created_at: mtime_ms(&p),
+                path: p.to_string_lossy().into_owned(),
+                name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                width: w as i64,
+                height: h as i64,
+            });
         }
     }
-    conn.execute("DELETE FROM screenshot_items", []).map_err(|e| e.to_string())?;
-    Ok(paths)
+    v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    v.truncate(limit);
+    v
 }
 
-/// Read an image file and return a base64 data URL for the UI preview.
+/// Image files in `dir` whose modified-time is before `cutoff_ms` (for age-based retention).
+pub fn files_older_than(dir: &Path, cutoff_ms: i64) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && is_image(&p) && mtime_ms(&p) < cutoff_ms {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Build a downscaled PNG data URL for UI previews (keeps payloads tiny → no jank).
+/// Falls back to the raw file if it cannot be decoded, so a preview still shows.
+pub fn thumbnail_data_url(path: &str, max_w: u32) -> Option<String> {
+    match image::open(path) {
+        Ok(img) => {
+            let thumb = if img.width() > max_w { img.thumbnail(max_w, max_w) } else { img };
+            let mut buf = Cursor::new(Vec::new());
+            thumb.write_to(&mut buf, ImageFormat::Png).ok()?;
+            Some(format!("data:image/png;base64,{}", B64.encode(buf.into_inner())))
+        }
+        Err(_) => image_data_url(path),
+    }
+}
+
+/// Read an image file and return a base64 data URL for the UI.
 pub fn image_data_url(path: &str) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     let ext = Path::new(path)
@@ -109,106 +113,65 @@ pub fn image_data_url(path: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{}", B64.encode(&bytes)))
 }
 
-/// Receive the current clipboard image, save it as a PNG/BMP in the cache, and store it.
-pub fn capture_clipboard(conn: &Connection, cache_dir: &Path, now: i64) -> Result<i64, String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    let img = cb
-        .get_image()
-        .map_err(|_| "Clipboard không chứa ảnh. Hãy chụp màn hình (Win+Shift+S) rồi bấm Nhận.".to_string())?;
-    let w = img.width as i64;
-    let h = img.height as i64;
-    if w <= 0 || h <= 0 {
-        return Err("ảnh clipboard không hợp lệ".into());
-    }
-    let file = cache_dir.join(format!("shot_{now}.bmp"));
-    ocr::write_rgba_as_bmp(&file, &img.bytes, w as u32, h as u32)?;
-    add(conn, &file.to_string_lossy(), w, h, now)
-}
-
-/// Import an existing image file into the shelf (copied into the cache).
-pub fn import_file(conn: &Connection, src: &str, cache_dir: &Path, now: i64) -> Result<i64, String> {
-    let sp = Path::new(src);
-    if !sp.is_file() {
-        return Err("tệp không tồn tại".into());
-    }
-    let ext = sp
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png")
-        .to_ascii_lowercase();
-    let dst = cache_dir.join(format!("shot_{now}.{ext}"));
-    std::fs::copy(sp, &dst).map_err(|e| e.to_string())?;
-    add(conn, &dst.to_string_lossy(), 0, 0, now)
-}
-
-/// Run Windows OCR on a stored screenshot and persist the result.
-pub fn run_ocr(conn: &Connection, id: i64, lang: &str) -> Result<String, String> {
-    let path = get_path(conn, id)?.ok_or("screenshot not found")?;
-    let text = ocr::ocr_file(&path, lang)?;
-    set_ocr(conn, id, &text, lang)?;
-    Ok(text)
-}
-
-pub fn available_languages() -> Vec<String> {
-    ocr::available_languages()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn conn() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE screenshot_items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL,
-                width INTEGER, height INTEGER, created_at INTEGER,
-                ocr_text TEXT, ocr_lang TEXT);",
-        )
-        .unwrap();
-        c
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nexora_mirror_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    // A minimal valid 1x1 PNG.
+    const PNG1: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn lists_only_images_newest_first() {
+        let d = tmpdir("list");
+        std::fs::write(d.join("a.png"), PNG1).unwrap();
+        std::fs::write(d.join("b.jpg"), PNG1).unwrap();
+        std::fs::write(d.join("notes.txt"), b"hi").unwrap();
+        let shots = list_shots(&d, 10);
+        assert_eq!(shots.len(), 2, "txt excluded");
+        let names: Vec<&str> = shots.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"a.png") && names.contains(&"b.jpg"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn crud_and_ocr_field() {
-        let c = conn();
-        let id = add(&c, "/x/a.png", 100, 50, 1).unwrap();
-        assert_eq!(list(&c, 10).unwrap().len(), 1);
-        set_ocr(&c, id, "hello", "en").unwrap();
-        let it = &list(&c, 10).unwrap()[0];
-        assert_eq!(it.ocr_text.as_deref(), Some("hello"));
-        assert_eq!(it.ocr_lang.as_deref(), Some("en"));
-        let removed = delete(&c, id).unwrap();
-        assert_eq!(removed.as_deref(), Some("/x/a.png"));
-        assert!(list(&c, 10).unwrap().is_empty());
+    fn files_older_than_uses_cutoff() {
+        let d = tmpdir("age");
+        std::fs::write(d.join("x.png"), PNG1).unwrap();
+        std::fs::write(d.join("y.jpg"), PNG1).unwrap();
+        let future = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|x| x.as_millis() as i64)
+            .unwrap_or(0)
+            + 10_000;
+        // cutoff in the future → everything counts as old.
+        let old = files_older_than(&d, future);
+        assert_eq!(old.len(), 2);
+        // cutoff far in the past → nothing.
+        let none = files_older_than(&d, 1);
+        assert!(none.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn clear_returns_paths() {
-        let c = conn();
-        add(&c, "/a.png", 1, 1, 1).unwrap();
-        add(&c, "/b.png", 1, 1, 2).unwrap();
-        let paths = clear(&c).unwrap();
-        assert_eq!(paths.len(), 2);
-        assert!(list(&c, 10).unwrap().is_empty());
-    }
-
-    #[test]
-    fn bmp_encoder_writes_valid_header() {
-        let dir = std::env::temp_dir().join(format!("nexora_shot_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("t.bmp");
-        let rgba = vec![255u8; 2 * 2 * 4]; // 2x2 image
-        write_rgba_ok(&f, &rgba, 2, 2);
-        let bytes = std::fs::read(&f).unwrap();
-        assert_eq!(&bytes[0..2], b"BM");
-        assert_eq!(&bytes[18..22], &2i32.to_le_bytes()); // width
-        assert_eq!(&bytes[22..26], &2i32.to_le_bytes()); // height
-        assert_eq!(&bytes[28..30], &32u16.to_le_bytes()); // bpp
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn write_rgba_ok(path: &Path, rgba: &[u8], w: u32, h: u32) {
-        crate::platform::windows::ocr::write_rgba_as_bmp(path, rgba, w, h).unwrap();
+    fn thumbnail_of_real_png() {
+        let d = tmpdir("thumb");
+        let f = d.join("t.png");
+        std::fs::write(&f, PNG1).unwrap();
+        let url = thumbnail_data_url(&f.to_string_lossy(), 200);
+        assert!(url.is_some() && url.unwrap().starts_with("data:image/png;base64,"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

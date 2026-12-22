@@ -242,7 +242,12 @@ pub struct ClipboardCtl {
     pub paused: AtomicBool,
 }
 
-pub fn spawn(app: AppHandle, db_path: PathBuf, img_dir: PathBuf, ctl: Arc<ClipboardCtl>) {
+pub fn spawn(
+    app: AppHandle,
+    db_path: PathBuf,
+    img_dir: PathBuf,
+    ctl: Arc<ClipboardCtl>,
+) {
     std::thread::spawn(move || {
         let conn = match Connection::open(&db_path) {
             Ok(c) => {
@@ -261,9 +266,8 @@ pub fn spawn(app: AppHandle, db_path: PathBuf, img_dir: PathBuf, ctl: Arc<Clipbo
 
         loop {
             std::thread::sleep(Duration::from_millis(700));
-            // Privacy-first: only capture when the Clipboard module is enabled AND not
-            // paused by the user.
-            if !ctl.enabled.load(Ordering::Relaxed) || ctl.paused.load(Ordering::Relaxed) {
+            let clip_on = ctl.enabled.load(Ordering::Relaxed) && !ctl.paused.load(Ordering::Relaxed);
+            if !clip_on {
                 continue;
             }
             if clipboard.is_err() {
@@ -289,38 +293,51 @@ pub fn spawn(app: AppHandle, db_path: PathBuf, img_dir: PathBuf, ctl: Arc<Clipbo
             // arboard 3.7 has no contains_* probes: try text, else image. Gated by the
             // clipboard sequence number above, so this only runs on real changes.
             if let Ok(text) = cb.get_text() {
-                if let Ok(Some(id)) = insert_text(&conn, &text, crate::now_unix_ms() as i64) {
-                    let _ = app.emit(
-                        bus::CLIPBOARD_ITEM_ADDED,
-                        serde_json::json!({ "id": id, "kind": "text" }),
-                    );
+                if clip_on {
+                    if let Ok(Some(id)) = insert_text(&conn, &text, crate::now_unix_ms() as i64) {
+                        let _ = app.emit(
+                            bus::CLIPBOARD_ITEM_ADDED,
+                            serde_json::json!({ "id": id, "kind": "text" }),
+                        );
+                    }
                 }
             } else if let Ok(img) = cb.get_image() {
                 let w = img.width as i64;
                 let h = img.height as i64;
                 if w > 0 && h > 0 && w * h <= 8000 * 8000 {
-                    let name = format!(
-                        "img_{}_{}.rgba",
-                        crate::now_unix_ms(),
-                        counter.fetch_add(1, Ordering::Relaxed)
-                    );
-                    let file = img_dir.join(&name);
-                    if write_rgba(&file, &img.bytes) {
-                        if let Ok(id) =
-                            insert_image(&conn, &file.to_string_lossy(), w, h, crate::now_unix_ms() as i64)
-                        {
-                            let _ = app.emit(
-                                bus::CLIPBOARD_ITEM_ADDED,
-                                serde_json::json!({ "id": id, "kind": "image" }),
-                            );
+                    // Clipboard history image (only when the module is on).
+                    if clip_on {
+                        let name = format!(
+                            "img_{}_{}.rgba",
+                            crate::now_unix_ms(),
+                            counter.fetch_add(1, Ordering::Relaxed)
+                        );
+                        let file = img_dir.join(&name);
+                        if write_rgba(&file, &img.bytes) {
+                            if let Ok(id) = insert_image(
+                                &conn,
+                                &file.to_string_lossy(),
+                                w,
+                                h,
+                                crate::now_unix_ms() as i64,
+                            ) {
+                                let _ = app.emit(
+                                    bus::CLIPBOARD_ITEM_ADDED,
+                                    serde_json::json!({ "id": id, "kind": "image" }),
+                                );
+                            }
                         }
                     }
+                    // (Screenshot auto-capture removed: Screen Tools now mirrors the OS folder
+                    // directly, so there is a single copy and no clipboard capture here.)
                 }
             }
 
-            if let Ok(paths) = trim(&conn, MAX_ITEMS) {
-                for p in paths {
-                    let _ = std::fs::remove_file(p);
+            if clip_on {
+                if let Ok(paths) = trim(&conn, MAX_ITEMS) {
+                    for p in paths {
+                        let _ = std::fs::remove_file(p);
+                    }
                 }
             }
         }

@@ -36,6 +36,9 @@ pub const NOTIFICATION_NEW: &str = "notifications://received";
 /// Emitted ~1 Hz with the current timer/pomodoro state: `{ }`.
 pub const PROD_STATE: &str = "productivity://state";
 
+/// Emitted to ask the Dashboard window to switch to a tab: `{ tab }`.
+pub const DASHBOARD_TAB: &str = "dashboard://tab";
+
 // Reserved for later phases (documented here so the bus contract is stable):
 //   music://playback-state-changed   (Phase 3)
 //   system://metrics-updated         (Phase 2)

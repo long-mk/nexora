@@ -115,11 +115,13 @@ ${renderList(runtimeEntries)}
 ${renderList(devEntries)}
 `;
 
-// Replace the existing npm section (from the marker to </body>) with the freshly generated one.
+// Insert/replace the npm section: cut any existing section from the marker to </body>, then append
+// the freshly generated one before </body>. Works on a bare cargo-about HTML (no marker yet) too.
 const html = readFileSync(htmlPath, "utf8");
 const start = html.indexOf("<h1>npm packages");
-if (start === -1) throw new Error("npm section marker <h1>npm packages not found in " + htmlPath);
-const head = html.slice(0, start);
+const bodyClose = html.lastIndexOf("</body>");
+if (bodyClose === -1) throw new Error("</body> not found in " + htmlPath);
+const head = start === -1 ? html.slice(0, bodyClose) : html.slice(0, start);
 const newHtml = head + section + "</body>\n\n</html>\n";
 writeFileSync(htmlPath, newHtml, "utf8");
 

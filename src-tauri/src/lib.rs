@@ -87,6 +87,9 @@ pub fn run() {
                 .unwrap_or(false);
             let data_dir = handle.path().app_data_dir().map_err(|e| e.to_string())?;
 
+            // Age-based retention: move temp screenshots older than the retention window to trash.
+            let _ = commands::prune_screenshots(&handle, &db);
+
             app.manage(db);
             app.manage(Mutex::new(hk.clone()));
             app.manage(Arc::new(notifications::NotifyCtl {
@@ -103,6 +106,7 @@ pub fn run() {
             metrics::spawn(handle.clone(), metrics_cache, metrics_ctl);
 
             // 2c. Clipboard history monitor (local-only; off until module enabled; pause-able).
+            //     Screenshots are handled by Screen Tools reading the OS Screenshots folder directly.
             let ctl = Arc::new(clipboard::ClipboardCtl {
                 enabled: AtomicBool::new(clip_enabled),
                 paused: AtomicBool::new(clip_paused),
@@ -114,6 +118,10 @@ pub fn run() {
                 data_dir.join("clipboard"),
                 ctl,
             );
+
+            // Startup self-test → writes <app_data>/selftest.log. Debug builds only (not shipped).
+            #[cfg(debug_assertions)]
+            crate::core::selftest::run(handle.clone(), data_dir.join("nexora.db"), data_dir.clone());
 
             // 2d. Music player thread (rodio output + souvlaki SMTC provider).
             let (mtx, mrx) = channel::<music::MusicCmd>();
@@ -175,6 +183,16 @@ pub fn run() {
 
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Keep the Dashboard alive: closing its X hides it (so ⧉/hotkey reopen is instant
+            // and never shows a blank window from a destroy/recreate race).
+            if window.label() == "dashboard" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::app_version,
             commands::system_info,
@@ -189,6 +207,8 @@ pub fn run() {
             commands::set_hotkey,
             commands::open_dashboard,
             commands::toggle_island,
+            commands::toggle_dashboard,
+            commands::reposition_island,
             commands::island_resize,
             commands::reset_settings,
             commands::clear_data,
@@ -266,13 +286,14 @@ pub fn run() {
             commands::reminders_complete,
             commands::reminders_delete,
             commands::st_list,
-            commands::st_capture,
-            commands::st_import,
-            commands::st_ocr,
+            commands::st_screenshots_dir,
             commands::st_image,
-            commands::st_delete,
-            commands::st_clear,
-            commands::st_languages,
+            commands::st_thumb,
+            commands::st_trash,
+            commands::st_import,
+            commands::st_get_retention_days,
+            commands::st_set_retention_days,
+            commands::open_dashboard_tab,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NEXORA");

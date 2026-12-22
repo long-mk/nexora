@@ -10,4 +10,6 @@ pub mod music;
 pub mod notifications;
 pub mod productivity;
 pub mod screentools;
+#[cfg(debug_assertions)]
+pub mod selftest;
 pub mod window;

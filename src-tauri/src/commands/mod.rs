@@ -4,7 +4,7 @@
 //! success state or a metric (plan §8, §10).
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -74,6 +74,8 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("notifications_dnd", "false"),
     ("hotkey_island", hotkeys::DEFAULT_ISLAND),
     ("hotkey_dashboard", hotkeys::DEFAULT_DASHBOARD),
+    ("screenshots_auto", "true"),
+    ("screenshots_retention_days", "0"),
 ];
 
 const FLAG_KEYS: &[&str] = &["hide_on_fullscreen", "start_minimized", "first_run_done", "notifications_dnd"];
@@ -300,6 +302,16 @@ pub fn open_dashboard(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn toggle_island(app: AppHandle) {
     window::toggle_island(&app);
+}
+
+#[tauri::command]
+pub fn toggle_dashboard(app: AppHandle) {
+    window::toggle_dashboard(&app);
+}
+
+#[tauri::command]
+pub fn reposition_island(app: AppHandle, edge: String) {
+    window::reposition_island(&app, &edge);
 }
 
 #[tauri::command]
@@ -1011,71 +1023,114 @@ pub fn reminders_delete(db: State<'_, Db>, id: i64) -> Result<(), String> {
     db.with_conn_try(|c| productivity::reminder_delete(c, id))
 }
 
-// ---- Screen Tools / OCR (Phase 6) -----------------------------------------
+// ---- Screen Tools (mirror mode) -------------------------------------------
 
-fn shot_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("screenshots");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir)
+/// The OS Screenshots folder Screen Tools reads (FOLDERID → per-machine). Create if missing.
+fn shots_dir(app: &AppHandle) -> PathBuf {
+    let base = crate::platform::windows::folders::default_screenshots_dir().unwrap_or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|p| p.join("Pictures").join("Screenshots"))
+            .unwrap_or_else(|| app.path().app_data_dir().unwrap_or_default().join("screenshots"))
+    });
+    let _ = std::fs::create_dir_all(&base);
+    base
 }
 
 #[tauri::command]
-pub fn st_list(db: State<'_, Db>) -> Result<Vec<screentools::ScreenshotItem>, String> {
-    db.with_conn_try(|c| screentools::list(c, 100))
+pub fn st_list(app: AppHandle) -> Result<Vec<screentools::ShotFile>, String> {
+    Ok(screentools::list_shots(&shots_dir(&app), 80))
+}
+
+/// The folder Screen Tools reads from (for the UI note).
+#[tauri::command]
+pub fn st_screenshots_dir(app: AppHandle) -> Result<String, String> {
+    Ok(shots_dir(&app).to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub fn st_capture(app: AppHandle, db: State<'_, Db>) -> Result<i64, String> {
-    let dir = shot_dir(&app)?;
-    let id = db.with_conn_try(|c| screentools::capture_clipboard(c, &dir, crate::now_unix_ms() as i64))?;
+pub fn st_thumb(app: AppHandle, path: String, max_w: u32) -> Result<Option<String>, String> {
+    let _ = app;
+    Ok(screentools::thumbnail_data_url(&path, max_w))
+}
+
+#[tauri::command]
+pub fn st_image(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    let _ = app;
+    Ok(screentools::image_data_url(&path))
+}
+
+/// Move a screenshot file to the Windows Recycle Bin (recoverable).
+#[tauri::command]
+pub fn st_trash(app: AppHandle, path: String) -> Result<(), String> {
+    crate::platform::windows::recycle::recycle_file(&path)?;
     let _ = app.emit(bus::SHELF_CHANGED, serde_json::json!({ "scope": "screens" }));
-    Ok(id)
+    Ok(())
 }
 
+/// Import: copy an image into the Screenshots folder (so it shows up as a screenshot).
 #[tauri::command]
-pub fn st_import(app: AppHandle, db: State<'_, Db>, path: String) -> Result<i64, String> {
-    let dir = shot_dir(&app)?;
-    let id = db.with_conn_try(|c| screentools::import_file(c, &path, &dir, crate::now_unix_ms() as i64))?;
-    let _ = app.emit(bus::SHELF_CHANGED, serde_json::json!({ "scope": "screens" }));
-    Ok(id)
-}
-
-#[tauri::command]
-pub fn st_ocr(app: AppHandle, db: State<'_, Db>, id: i64, lang: String) -> Result<String, String> {
-    let text = db.with_conn_try(|c| screentools::run_ocr(c, id, &lang))?;
-    let _ = app.emit(bus::SHELF_CHANGED, serde_json::json!({ "scope": "screens" }));
-    Ok(text)
-}
-
-#[tauri::command]
-pub fn st_image(db: State<'_, Db>, id: i64) -> Result<Option<String>, String> {
-    let path = db.with_conn_try(|c| screentools::get_path(c, id))?;
-    Ok(path.and_then(|p| screentools::image_data_url(&p)))
-}
-
-#[tauri::command]
-pub fn st_delete(app: AppHandle, db: State<'_, Db>, id: i64) -> Result<(), String> {
-    let path = db.with_conn_try(|c| screentools::delete(c, id))?;
-    if let Some(p) = path {
-        let _ = std::fs::remove_file(p);
+pub fn st_import(app: AppHandle, path: String) -> Result<(), String> {
+    let dir = shots_dir(&app);
+    let src = Path::new(&path);
+    if !src.is_file() {
+        return Err("tệp không tồn tại".into());
     }
+    let name = src.file_name().ok_or("tên tệp không hợp lệ")?;
+    std::fs::copy(src, dir.join(name)).map_err(|e| e.to_string())?;
     let _ = app.emit(bus::SHELF_CHANGED, serde_json::json!({ "scope": "screens" }));
     Ok(())
 }
 
 #[tauri::command]
-pub fn st_clear(app: AppHandle, db: State<'_, Db>) -> Result<(), String> {
-    let paths = db.with_conn_try(screentools::clear)?;
-    for p in paths {
-        let _ = std::fs::remove_file(p);
-    }
-    let _ = app.emit(bus::SHELF_CHANGED, serde_json::json!({ "scope": "screens" }));
-    Ok(())
+pub fn st_get_retention_days(db: State<'_, Db>) -> Result<i64, String> {
+    Ok(db
+        .get_setting("screenshots_retention_days")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0))
 }
 
 #[tauri::command]
-pub fn st_languages() -> Vec<String> {
-    screentools::available_languages()
+pub fn st_set_retention_days(app: AppHandle, db: State<'_, Db>, days: i64) -> Result<(), String> {
+    let days = days.max(0);
+    db.set_setting("screenshots_retention_days", &days.to_string())?;
+    let _ = prune_screenshots(&app, &db);
+    let _ = app.emit(
+        bus::SETTINGS_CHANGED,
+        Setting { key: "screenshots_retention_days".into(), value: days.to_string() },
+    );
+    Ok(())
+}
+
+/// Move Screenshots-folder files older than the retention window to the Recycle Bin (0 = off).
+pub fn prune_screenshots(app: &AppHandle, db: &Db) -> Result<usize, String> {
+    let days = db
+        .get_setting("screenshots_retention_days")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if days <= 0 {
+        return Ok(0);
+    }
+    let cutoff = crate::now_unix_ms() as i64 - days * 86_400_000;
+    let old = screentools::files_older_than(&shots_dir(app), cutoff);
+    let mut n = 0usize;
+    for p in old {
+        if crate::platform::windows::recycle::recycle_file(&p.to_string_lossy()).is_ok() {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+#[tauri::command]
+pub fn open_dashboard_tab(app: AppHandle, tab: String) -> Result<(), String> {
+    window::open_dashboard_window(&app);
+    let _ = app.emit(bus::DASHBOARD_TAB, serde_json::json!({ "tab": tab }));
+    Ok(())
 }
 
 // ---- Island section behavior (Phase 7 island-first) -----------------------
@@ -1110,16 +1165,30 @@ pub fn island_section(
     let shelf_on = en("file-shelf");
     let sys_on = en("system");
 
-    // All implemented sections are always navigable in the Island; module-enabled only
-    // decides which one AUTO-features. (Old DBs seeded before defaults flipped to `true`
-    // would otherwise show only the clock with nothing to switch to.)
-    let available: Vec<String> = [
-        "clock", "music", "pomodoro", "shelf", "notifications", "system", "clipboard",
-        "screen", "hardware",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    // Island visibility now follows the Modules toggles (single source of truth): a section
+    // appears iff its module is enabled. Clock is always present. (The old separate
+    // "island_sections" setting was removed to avoid duplicating the Modules controls.)
+    let sec_module = |sec: &str| -> &str {
+        match sec {
+            "music" => "music",
+            "pomodoro" => "productivity",
+            "shelf" => "file-shelf",
+            "notifications" => "notifications",
+            "system" => "system",
+            "clipboard" => "clipboard",
+            "screen" => "screen-tools",
+            "hardware" => "hardware-hud",
+            _ => "",
+        }
+    };
+    let available: Vec<String> = std::iter::once("clock".to_string())
+        .chain(
+            ["music", "pomodoro", "shelf", "notifications", "system", "clipboard", "screen", "hardware"]
+                .iter()
+                .map(|s| s.to_string())
+                .filter(|s| en(sec_module(s))),
+        )
+        .collect();
 
     let music_playing = music_on
         && music_ctl.state.lock().map(|s| s.playing).unwrap_or(false);
@@ -1151,7 +1220,7 @@ pub fn island_section(
             .map(|g| g.as_ref().map(|m| m.cpu_percent >= 90.0).unwrap_or(false))
             .unwrap_or(false);
 
-    let active = arbitration::section_pick(
+    let mut active = arbitration::section_pick(
         music_playing,
         pomo_running,
         notif_active,
@@ -1160,6 +1229,9 @@ pub fn island_section(
         sys_alert,
     )
     .to_string();
+    if !available.iter().any(|s| *s == active) {
+        active = "clock".to_string();
+    }
 
     Ok(IslandSection { active, available })
 }

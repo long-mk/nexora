@@ -14,8 +14,24 @@
   import ScreenTools from "./panels/ScreenTools.svelte";
   import FirstRun from "./FirstRun.svelte";
   import Panel from "../shared/Panel.svelte";
+  import { onMount, onDestroy } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import { EVENTS } from "../../lib/eventBus";
 
-  let selected = $state("overview");
+  const NAV_KEY = "nx_dashboard_tab";
+  let selected = $state(localStorage.getItem(NAV_KEY) || "overview");
+  let unlistenNav: (() => void) | undefined;
+
+  onMount(() => {
+    try {
+      void listen<{ tab: string }>(EVENTS.dashboardTab, (e) => {
+        if (e.payload?.tab) selected = e.payload.tab;
+      }).then((u) => (unlistenNav = u));
+    } catch {
+      /* ignore */
+    }
+  });
+  onDestroy(() => unlistenNav?.());
 
   const current = $derived(
     modules.modules.find((m) => m.id === selected) ?? null

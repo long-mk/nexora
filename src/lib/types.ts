@@ -85,13 +85,11 @@ export interface Reminder {
 }
 
 export interface ScreenshotItem {
-  id: number;
   path: string;
+  name: string;
+  created_at: number;
   width: number;
   height: number;
-  created_at: number;
-  ocr_text: string | null;
-  ocr_lang: string | null;
 }
 
 export interface HotkeyInfo {

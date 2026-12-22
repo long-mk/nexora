@@ -132,10 +132,14 @@ class IslandStore {
     void this.applySize();
   }
 
-  /** Resize the expanded card to its measured content height. */
+  private lastSetH = 0;
+
+  /** Resize the expanded card to its measured content height (throttled to avoid a resize storm). */
   async setSize(contentHeight: number) {
     if (this.tucked || this.state !== "expanded") return;
     const h = Math.max(EXP_MIN, Math.min(EXP_MAX, Math.round(contentHeight) + 12));
+    if (Math.abs(h - this.lastSetH) < 8) return; // ignore sub-pixel / async-load jitter
+    this.lastSetH = h;
     try {
       await api.islandResize(this.expandedWidth, h, this.edge);
     } catch {
@@ -157,6 +161,7 @@ class IslandStore {
       w = this.expandedWidth;
       height = 300;
     }
+    this.lastSetH = height;
     try {
       await api.islandResize(w, height, this.edge);
     } catch {

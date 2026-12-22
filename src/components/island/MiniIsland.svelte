@@ -50,7 +50,6 @@
     color: var(--nx-text);
     border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: var(--nx-radius-island);
-    backdrop-filter: blur(var(--nx-blur));
     cursor: pointer;
     transition: border-color 0.18s ease;
   }

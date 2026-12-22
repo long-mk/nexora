@@ -3,7 +3,7 @@ name = "nexora"
 version = "0.1.0"
 description = "NEXORA — integrated Windows desktop companion"
 authors = ["NEXORA"]
-license = ""
+license = "MIT"
 repository = ""
 edition = "2021"
 rust-version = "1.77.2"
@@ -26,6 +26,7 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = "0.33"
 arboard = { version = "3.4", features = ["image-data"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
 base64 = "0.22"
 rodio = "0.22"
 souvlaki = "0.8"
@@ -42,6 +43,7 @@ windows = { version = "0.57", features = [
     "Win32_System_WinRT",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_UI_Shell",
     "Foundation",
     "Foundation_Collections",
     "Globalization",
@@ -53,7 +55,7 @@ windows = { version = "0.57", features = [
 
 [profile.release]
 codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true
 panic = "abort"
