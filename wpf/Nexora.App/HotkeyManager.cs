@@ -47,6 +47,12 @@ public sealed class HotkeyManager : IDisposable
         return IntPtr.Zero;
     }
 
+    public void UnregisterAll()
+    {
+        foreach (var id in _actions.Keys) UnregisterHotKey(_src.Handle, id);
+        _actions.Clear();
+    }
+
     public void Dispose()
     {
         foreach (var id in _actions.Keys) UnregisterHotKey(_src.Handle, id);

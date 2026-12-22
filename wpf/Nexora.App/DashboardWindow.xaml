@@ -208,6 +208,7 @@
                                 <Button Content="⏭" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MNext"/>
                                 <Button Content="⏹" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MStop"/>
                                 <ToggleButton x:Name="MRepeat" Content="🔁" Margin="14,0,0,0" VerticalAlignment="Center" Checked="MRepeat_Chk" Unchecked="MRepeat_Chk"/>
+                                <ToggleButton x:Name="MShuffle" Content="🔀" Margin="8,0,0,0" VerticalAlignment="Center" Checked="MShuffle_Chk" Unchecked="MShuffle_Chk"/>
                                 <ToggleButton x:Name="MFav" Content="★" Margin="8,0,0,0" VerticalAlignment="Center" Click="MFav_Click"/>
                                 <TextBlock Text="Âm lượng" Foreground="{DynamicResource MutedBrush}" FontSize="12" VerticalAlignment="Center" Margin="16,0,6,0"/>
                                 <Slider x:Name="MVol" Width="120" Minimum="0" Maximum="1" Value="0.8" VerticalAlignment="Center" ValueChanged="MVol_Changed"/>
@@ -266,6 +267,8 @@
                         <TextBlock Text="Hệ thống:" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Width="90"/>
                         <CheckBox x:Name="AutostartChk" Content="Tự khởi động cùng Windows" Foreground="{DynamicResource FgBrush}"
                                   VerticalAlignment="Center" Click="ToggleAutostart"/>
+                        <CheckBox x:Name="NotifCaptureChk" Content="Bắt thông báo hệ thống (experimental)" Foreground="{DynamicResource FgBrush}"
+                                  VerticalAlignment="Center" Margin="16,0,0,0" Click="NotifCapture_Changed"/>
                     </StackPanel>
                     <TextBlock Text="Quick Settings" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" Margin="0,20,0,0"/>
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
@@ -283,8 +286,23 @@
                     </StackPanel>
                     <TextBlock x:Name="DataInfo" Foreground="{DynamicResource MutedBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>
                     <Button Content="Xoá toàn bộ dữ liệu (giữ cài đặt)" Style="{StaticResource GhostBtn}" Margin="0,8,0,0" HorizontalAlignment="Left" Click="ClearAllData"/>
+                    <Button Content="Đặt lại cài đặt về mặc định" Style="{StaticResource GhostBtn}" Margin="0,8,0,0" HorizontalAlignment="Left" Click="ResetSettings"/>
                     <TextBlock Text="Giới thiệu" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" Margin="0,20,0,8"/>
                     <TextBlock x:Name="AboutInfo" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="Phím tắt (bấm rồi tổ hợp phím mới)" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" Margin="0,20,0,8"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                        <TextBlock Text="Command Palette:" Foreground="{DynamicResource MutedBrush}" Width="160" VerticalAlignment="Center"/>
+                        <Button x:Name="HkPaletteBtn" Style="{StaticResource GhostBtn}" Click="Hk_Click" Tag="hk_palette"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Dashboard:" Foreground="{DynamicResource MutedBrush}" Width="160" VerticalAlignment="Center"/>
+                        <Button x:Name="HkDashboardBtn" Style="{StaticResource GhostBtn}" Click="Hk_Click" Tag="hk_dashboard"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Đóng/mở pill:" Foreground="{DynamicResource MutedBrush}" Width="160" VerticalAlignment="Center"/>
+                        <Button x:Name="HkIslandBtn" Style="{StaticResource GhostBtn}" Click="Hk_Click" Tag="hk_island"/>
+                    </StackPanel>
+                    <TextBlock x:Name="HkHint" Foreground="{DynamicResource AccentBrush}" Margin="0,6,0,0" Visibility="Collapsed"/>
                 </StackPanel>
             </ScrollViewer>
         </Grid>

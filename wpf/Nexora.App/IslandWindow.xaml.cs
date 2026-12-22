@@ -42,10 +42,26 @@ public partial class IslandWindow : Window
     {
         base.OnSourceInitialized(e);
         _hotkeys = new HotkeyManager(this);
-        uint ctrlAlt = HotkeyManager.MOD_CONTROL | HotkeyManager.MOD_ALT;
-        _hotkeys.Register(ctrlAlt | HotkeyManager.MOD_SHIFT, 0x4B, TogglePalette); // Ctrl+Alt+Shift+K
-        _hotkeys.Register(ctrlAlt, 0x44, () => ShowDashboard());                   // Ctrl+Alt+D
-        _hotkeys.Register(ctrlAlt, 0x49, ToggleExpand);                             // Ctrl+Alt+I
+        LoadHotkeys();
+    }
+
+    public static (uint mods, uint vk) ParseHk(string s, uint dMods, uint dVk)
+    {
+        var parts = s.Split('|');
+        if (parts.Length == 2 && uint.TryParse(parts[0], out var m) && uint.TryParse(parts[1], out var v)) return (m, v);
+        return (dMods, dVk);
+    }
+
+    public void LoadHotkeys()
+    {
+        if (_hotkeys is null) return;
+        _hotkeys.UnregisterAll();
+        var pal = ParseHk(Settings.Str("hk_palette", ""), HotkeyManager.MOD_CONTROL | HotkeyManager.MOD_ALT | HotkeyManager.MOD_SHIFT, 0x4B);
+        var dash = ParseHk(Settings.Str("hk_dashboard", ""), HotkeyManager.MOD_CONTROL | HotkeyManager.MOD_ALT, 0x44);
+        var isl = ParseHk(Settings.Str("hk_island", ""), HotkeyManager.MOD_CONTROL | HotkeyManager.MOD_ALT, 0x49);
+        _hotkeys.Register(pal.mods, pal.vk, TogglePalette);
+        _hotkeys.Register(dash.mods, dash.vk, () => ShowDashboard());
+        _hotkeys.Register(isl.mods, isl.vk, ToggleExpand);
     }
 
     private void ToggleExpand()

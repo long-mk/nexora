@@ -40,6 +40,7 @@ public partial class App : Application
         ClipboardMonitor.Start();
         MusicMonitor.Start();
         ProdScheduler.Start();
+        NotifyWatcher.ApplyFromSettings();
 
         Island = new IslandWindow();
         Island.Show();

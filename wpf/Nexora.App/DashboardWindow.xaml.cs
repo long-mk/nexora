@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 namespace Nexora.App;
@@ -22,6 +23,7 @@ public partial class DashboardWindow : Window
         for (int h = 0; h < 24; h++) ReminderTime.Items.Add($"{h:00}:00");
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
         ReminderDate.SelectedDate = DateTime.Today;
+        PreviewKeyDown += Dash_PreviewKeyDown;
         Loaded += (_, _) => Show("overview");
     }
 
@@ -301,9 +303,13 @@ public partial class DashboardWindow : Window
             var ops = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
             var pin = new Button { Content = pinned ? "Bỏ ghim" : "Ghim", Style = (Style)FindResource("GhostBtn") };
             pin.Click += (_, _) => { CoreNative.Call("notes.pin", $"{{\"id\":{id}}}"); LoadProd(); };
+            var edit = new Button { Content = "Sửa", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
+            string nbody = nt.GetProperty("body").GetString() ?? "";
+            edit.Click += (_, _) => { NoteInput.Text = nbody; _editNoteId = id; NoteInput.Focus(); };
+            ops.Children.Add(pin);
+            ops.Children.Add(edit);
             var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
             del.Click += (_, _) => { CoreNative.Call("notes.delete", $"{{\"id\":{id}}}"); LoadProd(); };
-            ops.Children.Add(pin);
             ops.Children.Add(del);
             sp.Children.Add(ops);
             row.Child = sp;
@@ -325,11 +331,17 @@ public partial class DashboardWindow : Window
     private void NoteInput_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) AddNote(this, new RoutedEventArgs()); }
     private void ReminderInput_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) AddReminder(this, new RoutedEventArgs()); }
 
+    private long? _editNoteId;
+
     private void AddNote(object sender, RoutedEventArgs e)
     {
         string t = NoteInput.Text.Trim();
         if (t.Length == 0) return;
-        CoreNative.Call("notes.add", JsonSerializer.Serialize(new { body = t }));
+        if (_editNoteId is { } nid)
+            CoreNative.Call("notes.update", JsonSerializer.Serialize(new { id = nid, body = t }));
+        else
+            CoreNative.Call("notes.add", JsonSerializer.Serialize(new { body = t }));
+        _editNoteId = null;
         NoteInput.Text = "";
         NoteInput.Focus();
         LoadProd();
@@ -373,6 +385,7 @@ public partial class DashboardWindow : Window
         {
             long id = c.GetProperty("id").GetInt64();
             string content = c.GetProperty("content").GetString() ?? "";
+            string kind = c.TryGetProperty("kind", out var kp) ? kp.GetString() ?? "text" : "text";
             bool pinned = c.GetProperty("pinned").GetBoolean();
             var row = new Border
             {
@@ -384,18 +397,33 @@ public partial class DashboardWindow : Window
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var txt = new TextBlock
+
+            bool isImg = kind == "image" && File.Exists(content);
+            FrameworkElement left;
+            if (isImg)
             {
-                Text = (pinned ? "📌 " : "") + (content.Length > 160 ? content[..160] + "…" : content),
-                Foreground = Fg,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(txt, 0);
-            g.Children.Add(txt);
+                var img = new Image { Height = 60, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
+                try { img.Source = ScreenToolsService.Thumb(content, 200); } catch { }
+                left = new StackPanel { Children = { img, new TextBlock { Text = (pinned ? "📌 " : "") + "Ảnh clipboard", Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 4, 0, 0) } } };
+            }
+            else
+            {
+                left = new TextBlock
+                {
+                    Text = (pinned ? "📌 " : "") + (content.Length > 160 ? content[..160] + "…" : content),
+                    Foreground = Fg,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+            }
+            Grid.SetColumn(left, 0);
+            g.Children.Add(left);
             var ops = new StackPanel { Orientation = Orientation.Horizontal };
             string clipText = content;
-            ops.Children.Add(ClipBtn("Sao chép", () => { try { Clipboard.SetText(clipText); } catch { } }));
+            if (isImg)
+                ops.Children.Add(ClipBtn("Sao chép", () => { try { Clipboard.SetImage(new BitmapImage(new Uri(clipText))); } catch { } }));
+            else
+                ops.Children.Add(ClipBtn("Sao chép", () => { try { Clipboard.SetText(clipText); } catch { } }));
             ops.Children.Add(ClipBtn(pinned ? "Bỏ ghim" : "Ghim", () => { CoreNative.Call("clipboard.pin", $"{{\"id\":{id}}}"); LoadClip(); }));
             ops.Children.Add(ClipBtn("Xoá", () => { CoreNative.Call("clipboard.delete", $"{{\"id\":{id}}}"); LoadClip(); }));
             Grid.SetColumn(ops, 1);
@@ -497,7 +525,7 @@ public partial class DashboardWindow : Window
     {
         if (!_musicSubscribed) { _musicSubscribed = true; MusicPlayer.Changed += UpdateMusicUi; }
         MMusicDir.Text = MusicPlayer.DefaultDir;
-        if (MusicPlayer.Playlist.Count == 0) MusicPlayer.Scan(MusicPlayer.DefaultDir);
+        if (MusicPlayer.Playlist.Count == 0) { MusicPlayer.Scan(MusicPlayer.DefaultDir); MusicPlayer.RestoreResume(); }
         RefreshLists();
         UpdateFav();
         UpdateMusicUi();
@@ -550,6 +578,7 @@ public partial class DashboardWindow : Window
     private void MSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) => MusicPlayer.Seek(MSeek.Value);
     private void MVol_Changed(object sender, RoutedPropertyChangedEventArgs<double> e) => MusicPlayer.SetVolume(e.NewValue);
     private void MRepeat_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Repeat = MRepeat.IsChecked == true;
+    private void MShuffle_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Shuffle = MShuffle.IsChecked == true;
     private void MFav_Click(object sender, RoutedEventArgs e)
     {
         if (MusicPlayer.CurrentPath is { } cp) { CoreNative.Call("music.fav.toggle", JsonSerializer.Serialize(new { path = cp })); UpdateFav(); }
@@ -605,6 +634,13 @@ public partial class DashboardWindow : Window
             sp.Children.Add(new TextBlock { Text = (isDir ? "📁 " : "📄 ") + name, Foreground = Fg, FontWeight = FontWeights.SemiBold });
             string meta = exists ? (isDir ? "Thư mục" : HumanSize(size)) : "⚠ không tìm thấy file";
             sp.Children.Add(new TextBlock { Text = meta + "  ·  " + path, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            string grp = it.TryGetProperty("grp", out var gp) ? gp.GetString() ?? "" : "";
+            var grpBox = new TextBox { Text = grp, Width = 120, Margin = new Thickness(0, 6, 0, 0), Style = (Style)FindResource("Input"), ToolTip = "Nhóm (Enter để lưu)" };
+            long gid2 = id;
+            void SaveGrp() { var g2 = grpBox.Text.Trim(); if (g2 != grp) { CoreNative.Call("shelf.setGroup", JsonSerializer.Serialize(new { id = gid2, grp = g2 })); grp = g2; } }
+            grpBox.KeyDown += (_, ke) => { if (ke.Key == Key.Enter) { SaveGrp(); LoadShelf(); } };
+            grpBox.LostFocus += (_, _) => SaveGrp();
+            sp.Children.Add(grpBox);
             Grid.SetColumn(sp, 0);
             g.Children.Add(sp);
 
@@ -649,6 +685,65 @@ public partial class DashboardWindow : Window
         if (r == MessageBoxResult.Yes) { CoreNative.Call("data.clear"); LoadSettings(); }
     }
 
+    private void ResetSettings(object sender, RoutedEventArgs e)
+    {
+        var r = MessageBox.Show("Đặt lại toàn bộ cài đặt (theme, accent, autostart, retention, cạnh pill…)? Dữ liệu không bị xoá.",
+            "NEXORA", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (r == MessageBoxResult.Yes) { CoreNative.Call("settings.reset"); Theme.Apply(); LoadSettings(); }
+    }
+
+    private string? _capturingHk;
+
+    private static string FmtCombo(string stored, uint dMods, uint dVk)
+    {
+        var (mods, vk) = IslandWindow.ParseHk(stored, dMods, dVk);
+        var parts = new System.Collections.Generic.List<string>();
+        if ((mods & 2) != 0) parts.Add("Ctrl");
+        if ((mods & 1) != 0) parts.Add("Alt");
+        if ((mods & 4) != 0) parts.Add("Shift");
+        if ((mods & 8) != 0) parts.Add("Win");
+        var key = vk >= 0x41 && vk <= 0x5A ? ((char)vk).ToString()
+                : vk >= 0x30 && vk <= 0x39 ? ((char)vk).ToString()
+                : KeyInterop.KeyFromVirtualKey((int)vk).ToString();
+        parts.Add(key);
+        return string.Join("+", parts);
+    }
+
+    private void UpdateHkLabels()
+    {
+        HkPaletteBtn.Content = FmtCombo(Settings.Str("hk_palette", ""), 7, 0x4B);
+        HkDashboardBtn.Content = FmtCombo(Settings.Str("hk_dashboard", ""), 3, 0x44);
+        HkIslandBtn.Content = FmtCombo(Settings.Str("hk_island", ""), 3, 0x49);
+    }
+
+    private void Hk_Click(object sender, RoutedEventArgs e)
+    {
+        _capturingHk = (string)((Button)sender).Tag;
+        HkHint.Text = "Đang chờ tổ hợp phím mới… (Esc để huỷ)";
+        HkHint.Visibility = Visibility.Visible;
+        Focus();
+    }
+
+    private void Dash_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_capturingHk is null) return;
+        if (e.Key == Key.Escape) { _capturingHk = null; HkHint.Visibility = Visibility.Collapsed; e.Handled = true; return; }
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) { e.Handled = true; return; }
+
+        var m = Keyboard.Modifiers;
+        if (m == ModifierKeys.None) { e.Handled = true; return; } // require a modifier
+        uint mods = (uint)(((m & ModifierKeys.Control) != 0 ? 2u : 0) | ((m & ModifierKeys.Alt) != 0 ? 1u : 0)
+                        | ((m & ModifierKeys.Shift) != 0 ? 4u : 0) | ((m & ModifierKeys.Windows) != 0 ? 8u : 0));
+        uint vk = (uint)KeyInterop.VirtualKeyFromKey(e.Key);
+        Settings.Set(_capturingHk, $"{mods}|{vk}");
+        _capturingHk = null;
+        HkHint.Visibility = Visibility.Collapsed;
+        UpdateHkLabels();
+        App.Island?.LoadHotkeys();
+        e.Handled = true;
+    }
+
     private void Shelf_DragOver(object sender, DragEventArgs e)
     {
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
@@ -669,6 +764,13 @@ public partial class DashboardWindow : Window
     {
         if (AutostartChk.IsChecked == true) { Autostart.Enable(); Settings.Set("autostart", true); }
         else { Autostart.Disable(); Settings.Set("autostart", false); }
+    }
+
+    private void NotifCapture_Changed(object sender, RoutedEventArgs e)
+    {
+        bool on = NotifCaptureChk.IsChecked == true;
+        Settings.Set("notif_capture", on);
+        NotifyWatcher.SetEnabled(on);
     }
 
     private void ClipKeep_Changed(object sender, SelectionChangedEventArgs e)
@@ -695,6 +797,7 @@ public partial class DashboardWindow : Window
     {
         _loadingSettings = true;
         AutostartChk.IsChecked = Autostart.IsEnabled();
+        NotifCaptureChk.IsChecked = Settings.Bool("notif_capture", false);
         int vol = VolumeService.GetVolume();
         if (vol >= 0) { VolSlider.Value = vol; VolLabel.Text = $"{vol}%"; } else VolLabel.Text = "n/a";
 
@@ -705,6 +808,7 @@ public partial class DashboardWindow : Window
 
         AboutInfo.Text = $"NEXORA (WPF) · app {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · " +
                          $"{J("modules.list").GetArrayLength()} modules\nDB: {App.DbPath}";
+        UpdateHkLabels();
         var di = J("data.info");
         DataInfo.Text = $"Dữ liệu: {di.GetProperty("notifications").GetInt64()} thông báo · " +
                         $"{di.GetProperty("tasks").GetInt64()} việc · {di.GetProperty("notes").GetInt64()} ghi chú · " +

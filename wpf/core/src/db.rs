@@ -52,11 +52,14 @@ fn migrate(conn: &Connection) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS music_fav(
              path TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS music_history(
-             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, played_at INTEGER NOT NULL);",
+             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, played_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS app_flags(
+             key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )
     .map_err(|e| format!("migrate: {e}"))?;
     // Best-effort upgrade for DBs created before the reminders.notified column existed.
     let _ = conn.execute("ALTER TABLE reminders ADD COLUMN notified INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE shelf_items ADD COLUMN grp TEXT NOT NULL DEFAULT ''", []);
     seed_modules(conn);
     Ok(())
 }
@@ -497,16 +500,17 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| path.to_string())
                 });
+            let grp = arg["grp"].as_str().unwrap_or("").to_string();
             conn.execute(
-                "INSERT INTO shelf_items(path, name, added_at) VALUES (?1,?2,?3) ON CONFLICT(path) DO UPDATE SET name=?2, added_at=?3",
-                params![path, name, now_ms()],
+                "INSERT INTO shelf_items(path, name, grp, added_at) VALUES (?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET name=?2, grp=?3, added_at=?4",
+                params![path, name, grp, now_ms()],
             )
             .map_err(|e| e.to_string())?;
             Ok(json!({ "id": conn.last_insert_rowid() }))
         }
         "shelf.list" => {
             let mut st = conn
-                .prepare("SELECT id, path, name, added_at FROM shelf_items ORDER BY added_at DESC LIMIT 200")
+                .prepare("SELECT id, path, name, added_at, grp FROM shelf_items ORDER BY grp ASC, added_at DESC LIMIT 200")
                 .map_err(|e| e.to_string())?;
             let rows = st
                 .query_map([], |r| {
@@ -515,21 +519,55 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
                     ))
                 })
                 .map_err(|e| e.to_string())?;
             let mut arr = Vec::new();
             for r in rows.flatten() {
-                // Stat the real file so the UI shows live existence + size (never fabricated).
                 let md = std::fs::metadata(&r.1).ok();
                 arr.push(json!({
-                    "id": r.0, "path": r.1, "name": r.2, "addedAt": r.3,
+                    "id": r.0, "path": r.1, "name": r.2, "addedAt": r.3, "grp": r.4,
                     "exists": md.is_some(),
                     "size": md.as_ref().map(|m| m.len()).unwrap_or(0),
                     "isDir": md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
                 }));
             }
             Ok(Value::Array(arr))
+        }
+        "shelf.setGroup" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            let grp = arg["grp"].as_str().unwrap_or("").to_string();
+            conn.execute("UPDATE shelf_items SET grp = ?2 WHERE id = ?1", params![id, grp])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "settings.reset" => {
+            conn.execute("DELETE FROM app_settings", []).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "app_flags.get" => {
+            let mut out = serde_json::Map::new();
+            let mut st = conn
+                .prepare("SELECT key, value FROM app_flags")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                out.insert(r.0, json!(r.1));
+            }
+            Ok(Value::Object(out))
+        }
+        "app_flags.set" => {
+            let key = arg["key"].as_str().ok_or("key required")?;
+            let value = arg["value"].as_str().ok_or("value required")?;
+            conn.execute(
+                "INSERT INTO app_flags(key, value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+                params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
         }
         "shelf.delete" => {
             let id = arg["id"].as_i64().ok_or("id required")?;
@@ -658,6 +696,17 @@ mod tests {
         let _ = std::fs::remove_file(&f);
         call("shelf.clear", &json!({})).unwrap();
         assert_eq!(call("shelf.list", &json!({})).unwrap().as_array().unwrap().len(), 0);
+        // shelf group + settings reset + app flags
+        let gid = call("shelf.add", &json!({"path":"C:/x/y.bin","grp":"work"})).unwrap()["id"].as_i64().unwrap();
+        assert_eq!(call("shelf.list", &json!({})).unwrap()[0]["grp"], json!("work"));
+        call("shelf.setGroup", &json!({"id": gid, "grp": "play"})).unwrap();
+        assert_eq!(call("shelf.list", &json!({})).unwrap()[0]["grp"], json!("play"));
+        call("app_flags.set", &json!({"key":"onboarded","value":"1"})).unwrap();
+        assert_eq!(call("app_flags.get", &json!({})).unwrap()["onboarded"], json!("1"));
+        call("settings.set", &json!({"key":"theme","value":"light"})).unwrap();
+        call("settings.reset", &json!({})).unwrap();
+        assert_eq!(call("settings.get", &json!({})).unwrap().get("theme"), None);
+        call("shelf.clear", &json!({})).unwrap();
         // reminders due + markNotified
         call("reminders.add", &json!({"body":"qua han","remindAt": now_ms() - 1000})).unwrap();
         let due = call("reminders.due", &json!({})).unwrap();
