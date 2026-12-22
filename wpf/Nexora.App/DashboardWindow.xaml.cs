@@ -8,8 +8,9 @@ namespace Nexora.App;
 
 public partial class DashboardWindow : Window
 {
-    private static readonly Brush Fg = new SolidColorBrush(Color.FromRgb(0xF2, 0xF3, 0xF5));
-    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x9A, 0xA0, 0xA6));
+    private static Brush Fg => (Brush)Application.Current.Resources["FgBrush"];
+    private static Brush Muted => (Brush)Application.Current.Resources["MutedBrush"];
+    private static Brush CardBg => (Brush)Application.Current.Resources["CardBrush"];
 
     public DashboardWindow()
     {
@@ -19,8 +20,10 @@ public partial class DashboardWindow : Window
 
     private void Nav_Click(object sender, RoutedEventArgs e) => Show((string)((Button)sender).Tag);
 
+    private string _page = "overview";
     private void Show(string page)
     {
+        _page = page;
         PageOverview.Visibility = On(page, "overview");
         PageSystem.Visibility = On(page, "system");
         PageNotif.Visibility = On(page, "notif");
@@ -53,7 +56,7 @@ public partial class DashboardWindow : Window
         sp.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 20, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0) });
         return new Border
         {
-            Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+            Background = CardBg,
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14),
             Margin = new Thickness(0, 0, 12, 12),
@@ -104,7 +107,7 @@ public partial class DashboardWindow : Window
         {
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                Background = CardBg,
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12),
                 Margin = new Thickness(0, 0, 0, 8),
@@ -158,7 +161,7 @@ public partial class DashboardWindow : Window
             long id = nt.GetProperty("id").GetInt64();
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                Background = CardBg,
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(10),
                 Margin = new Thickness(0, 0, 0, 6),
@@ -203,7 +206,7 @@ public partial class DashboardWindow : Window
             bool pinned = c.GetProperty("pinned").GetBoolean();
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                Background = CardBg,
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(10),
                 Margin = new Thickness(0, 0, 0, 6),
@@ -242,8 +245,37 @@ public partial class DashboardWindow : Window
     private void RefreshClip(object sender, RoutedEventArgs e) => LoadClip();
     private void ClearClipboard(object sender, RoutedEventArgs e) { CoreNative.Call("clipboard.clear"); LoadClip(); }
 
+    private void SetThemeDark(object sender, RoutedEventArgs e) { Settings.Set("theme", "dark"); Theme.Apply(); Show(_page); }
+    private void SetThemeLight(object sender, RoutedEventArgs e) { Settings.Set("theme", "light"); Theme.Apply(); Show(_page); }
+    private void ToggleAutostart(object sender, RoutedEventArgs e)
+    {
+        if (AutostartChk.IsChecked == true) { Autostart.Enable(); Settings.Set("autostart", true); }
+        else { Autostart.Disable(); Settings.Set("autostart", false); }
+    }
+
     private void LoadSettings()
     {
+        AutostartChk.IsChecked = Autostart.IsEnabled();
+
+        AccentRow.Children.Clear();
+        string[] accents = { "#FF6A00", "#3B82F6", "#22C55E", "#A855F7", "#EF4444", "#EAB308" };
+        foreach (var a in accents)
+        {
+            var sw = new Button
+            {
+                Width = 26,
+                Height = 26,
+                Margin = new Thickness(0, 0, 8, 0),
+                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(a)),
+                BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+                BorderThickness = new Thickness(1),
+                ToolTip = a,
+            };
+            string hex = a;
+            sw.Click += (_, _) => { Settings.Set("accent", hex); Theme.Apply(); LoadSettings(); };
+            AccentRow.Children.Add(sw);
+        }
+
         ModuleList.Items.Clear();
         foreach (var m in J("modules.list").EnumerateArray())
         {
@@ -251,7 +283,7 @@ public partial class DashboardWindow : Window
             bool en = m.GetProperty("enabled").GetBoolean();
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                Background = CardBg,
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12),
                 Margin = new Thickness(0, 0, 0, 6),

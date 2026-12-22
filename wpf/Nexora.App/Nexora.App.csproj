@@ -7,10 +7,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Nexora</AssemblyName>
     <RootNamespace>Nexora.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+
+  <!-- WinForms/Drawing are used only via explicit aliases; drop their SDK global usings
+       so WPF types (Application, Brush, Button, MouseEventArgs) stay unambiguous. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <!-- Native Rust core → copied next to the exe so DllImport resolves it. -->
   <ItemGroup>

@@ -1,13 +1,21 @@
 <Application x:Class="Nexora.App.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             StartupUri="IslandWindow.xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
+        <!-- Default (dark) theme brushes; Theme.Apply() overrides these at startup / on change. -->
+        <SolidColorBrush x:Key="BgBrush" Color="#FF101114"/>
+        <SolidColorBrush x:Key="PanelBrush" Color="#FF17181C"/>
+        <SolidColorBrush x:Key="CardBrush" Color="#FF191B20"/>
+        <SolidColorBrush x:Key="FgBrush" Color="#FFF2F3F5"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#FF9AA0A6"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#FFFF6A00"/>
+        <SolidColorBrush x:Key="BorderBrush" Color="#33FFFFFF"/>
+
         <Style x:Key="NavBtn" TargetType="Button">
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
             <Setter Property="Padding" Value="12,9"/>
             <Setter Property="Margin" Value="0,2"/>
-            <Setter Property="Foreground" Value="#FFC8CCD2"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="FontSize" Value="14"/>
@@ -26,18 +34,18 @@
             </Setter>
         </Style>
         <Style x:Key="GhostBtn" TargetType="Button">
-            <Setter Property="Foreground" Value="#FFF2F3F5"/>
-            <Setter Property="Background" Value="#FF202127"/>
-            <Setter Property="BorderBrush" Value="#33FFFFFF"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="12,7"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Cursor" Value="Hand"/>
         </Style>
         <Style x:Key="Input" TargetType="TextBox">
-            <Setter Property="Background" Value="#FF202127"/>
-            <Setter Property="Foreground" Value="#FFF2F3F5"/>
-            <Setter Property="BorderBrush" Value="#33FFFFFF"/>
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
             <Setter Property="Padding" Value="8,6"/>
             <Setter Property="FontSize" Value="13"/>
         </Style>

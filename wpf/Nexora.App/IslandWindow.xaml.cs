@@ -40,7 +40,7 @@ public partial class IslandWindow : Window
         ApplyEdge();
         Tick();
         _timer.Start();
-        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") == "1") OpenDashboard();
+        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") == "1") ShowDashboard();
     }
 
     private void LoadEdge()
@@ -99,7 +99,7 @@ public partial class IslandWindow : Window
     private void Pill_RightClick(object sender, MouseButtonEventArgs e)
     {
         var menu = new ContextMenu();
-        AddItem(menu, "Mở Dashboard", OpenDashboard);
+        AddItem(menu, "Mở Dashboard", ShowDashboard);
         menu.Items.Add(new Separator());
         AddItem(menu, "Đặt trên", () => SetEdge(Edge.Top));
         AddItem(menu, "Đặt dưới", () => SetEdge(Edge.Bottom));
@@ -112,7 +112,7 @@ public partial class IslandWindow : Window
     }
 
     private DashboardWindow? _dash;
-    private void OpenDashboard()
+    public void ShowDashboard()
     {
         if (_dash is null)
         {
