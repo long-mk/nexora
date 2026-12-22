@@ -1,0 +1,11 @@
+# Rust build output
+core/target/
+
+# .NET build output
+**/bin/
+**/obj/
+
+# Local runtime data (should live under %LOCALAPPDATA%, but guard anyway)
+*.db
+*.db-wal
+*.db-shm

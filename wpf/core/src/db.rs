@@ -1,0 +1,321 @@
+//! SQLite-backed core for the WPF migration, exposed to C# through a single JSON RPC
+//! (`nexora_call(op, json) -> json`). Keeps the "core in Rust" principle: all data logic lives
+//! here; the UI just sends an op + args and parses JSON. Mirrors the Tauri app's schema.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+
+pub static DB: Mutex<Option<Connection>> = Mutex::new(None);
+
+pub fn init(path: &str) -> Result<(), String> {
+    let mut g = DB.lock().map_err(|_| "db poisoned")?;
+    if g.is_some() {
+        return Ok(());
+    }
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    let _ = conn.busy_timeout(Duration::from_millis(2000));
+    migrate(&conn)?;
+    *g = Some(conn);
+    Ok(())
+}
+
+fn migrate(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS module_states(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS notifications(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, title TEXT, body TEXT,
+             priority INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL,
+             read INTEGER NOT NULL DEFAULT 0, dismissed INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS notes(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
+             pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS tasks(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+             done INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 1,
+             due_at INTEGER, created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS reminders(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
+             remind_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);",
+    )
+    .map_err(|e| format!("migrate: {e}"))?;
+    seed_modules(conn);
+    Ok(())
+}
+
+const MODULES: &[(&str, &str, i32, bool)] = &[
+    ("core", "Core", 1, true),
+    ("settings", "Settings", 1, true),
+    ("system", "System", 2, true),
+    ("quick-settings", "Quick Settings", 2, true),
+    ("music", "Music", 3, false),
+    ("notifications", "Notifications", 4, true),
+    ("hardware-hud", "Hardware HUD", 4, true),
+    ("clipboard", "Clipboard", 5, false),
+    ("file-shelf", "File Shelf", 5, true),
+    ("productivity", "Productivity", 6, true),
+    ("screen-tools", "Screen Tools", 6, true),
+];
+
+fn seed_modules(conn: &Connection) {
+    for (id, _, _, def) in MODULES {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO module_states(id, enabled) VALUES (?1, ?2)",
+            params![id, *def as i64],
+        );
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Dispatch a named operation. Returns a JSON value or an error string.
+pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
+    let g = DB.lock().map_err(|_| "db poisoned")?;
+    let conn = g.as_ref().ok_or("db not initialized")?;
+    match op {
+        "settings.get" => {
+            let mut out = serde_json::Map::new();
+            let mut st = conn
+                .prepare("SELECT key, value FROM app_settings")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                out.insert(r.0, json!(r.1));
+            }
+            Ok(Value::Object(out))
+        }
+        "settings.set" => {
+            let key = arg["key"].as_str().ok_or("key required")?;
+            let value = arg["value"].as_str().ok_or("value required")?;
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+                params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "modules.list" => {
+            let mut arr = Vec::new();
+            for (id, name, phase, def) in MODULES {
+                let enabled: i64 = conn
+                    .query_row(
+                        "SELECT enabled FROM module_states WHERE id = ?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(*def as i64);
+                arr.push(json!({ "id": id, "name": name, "phase": phase, "defaultEnabled": def, "enabled": enabled != 0 }));
+            }
+            Ok(Value::Array(arr))
+        }
+        "modules.set" => {
+            let id = arg["id"].as_str().ok_or("id required")?;
+            let en = arg["enabled"].as_bool().unwrap_or(false);
+            conn.execute(
+                "INSERT INTO module_states(id, enabled) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET enabled=?2",
+                params![id, en as i64],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notifications.list" => {
+            let inc = arg["includeDismissed"].as_bool().unwrap_or(false);
+            let sql = if inc {
+                "SELECT id, source, title, body, priority, created_at, read, dismissed FROM notifications ORDER BY id DESC LIMIT 200"
+            } else {
+                "SELECT id, source, title, body, priority, created_at, read, dismissed FROM notifications WHERE dismissed = 0 ORDER BY id DESC LIMIT 200"
+            };
+            let mut st = conn.prepare(sql).map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?, "source": r.get::<_, Option<String>>(1)?,
+                        "title": r.get::<_, String>(2)?, "body": r.get::<_, Option<String>>(3)?,
+                        "priority": r.get::<_, i64>(4)?, "createdAt": r.get::<_, i64>(5)?,
+                        "read": r.get::<_, i64>(6)? != 0, "dismissed": r.get::<_, i64>(7)? != 0,
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().collect()))
+        }
+        "notifications.add" => {
+            let title = arg["title"].as_str().unwrap_or("");
+            let body = arg["body"].as_str().unwrap_or("");
+            let source = arg["source"].as_str().unwrap_or("app");
+            let prio = arg["priority"].as_i64().unwrap_or(1);
+            conn.execute(
+                "INSERT INTO notifications(source, title, body, priority, created_at, read, dismissed) VALUES (?1,?2,?3,?4,?5,0,0)",
+                params![source, title, body, prio, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "notifications.dismiss" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE notifications SET dismissed = 1 WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notifications.readAll" => {
+            conn.execute("UPDATE notifications SET read = 1 WHERE dismissed = 0", [])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notifications.unread" => {
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM notifications WHERE read = 0 AND dismissed = 0", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            Ok(json!(n))
+        }
+        "tasks.list" => {
+            let mut st = conn
+                .prepare("SELECT id, title, done, priority, due_at FROM tasks ORDER BY done ASC, id DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?,
+                        "done": r.get::<_, i64>(2)? != 0, "priority": r.get::<_, i64>(3)?,
+                        "dueAt": r.get::<_, Option<i64>>(4)?,
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().collect()))
+        }
+        "tasks.add" => {
+            let title = arg["title"].as_str().ok_or("title required")?;
+            if title.trim().is_empty() {
+                return Err("title trống".into());
+            }
+            let prio = arg["priority"].as_i64().unwrap_or(1);
+            conn.execute(
+                "INSERT INTO tasks(title, done, priority, due_at, created_at) VALUES (?1,0,?2,NULL,?3)",
+                params![title, prio, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "tasks.toggle" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE tasks SET done = 1 - done WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "tasks.delete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notes.list" => {
+            let mut st = conn
+                .prepare("SELECT id, body, pinned, created_at FROM notes ORDER BY pinned DESC, id DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?, "body": r.get::<_, String>(1)?,
+                        "pinned": r.get::<_, i64>(2)? != 0, "createdAt": r.get::<_, i64>(3)?,
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().collect()))
+        }
+        "notes.add" => {
+            let body = arg["body"].as_str().ok_or("body required")?;
+            if body.trim().is_empty() {
+                return Err("body trống".into());
+            }
+            conn.execute(
+                "INSERT INTO notes(body, pinned, created_at) VALUES (?1,0,?2)",
+                params![body, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "notes.delete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("DELETE FROM notes WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "reminders.list" => {
+            let mut st = conn
+                .prepare("SELECT id, body, remind_at, done FROM reminders ORDER BY done ASC, remind_at ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?, "body": r.get::<_, String>(1)?,
+                        "remindAt": r.get::<_, i64>(2)?, "done": r.get::<_, i64>(3)? != 0,
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().collect()))
+        }
+        "reminders.add" => {
+            let body = arg["body"].as_str().ok_or("body required")?;
+            let at = arg["remindAt"].as_i64().ok_or("remindAt required")?;
+            if body.trim().is_empty() {
+                return Err("body trống".into());
+            }
+            conn.execute(
+                "INSERT INTO reminders(body, remind_at, done, created_at) VALUES (?1,?2,0,?3)",
+                params![body, at, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "reminders.delete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("DELETE FROM reminders WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        _ => Err(format!("unknown op: {op}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_roundtrip() {
+        let path = std::env::temp_dir().join(format!("nexora_core_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        init(path.to_str().unwrap()).unwrap();
+        // settings
+        call("settings.set", &json!({"key":"theme","value":"dark"})).unwrap();
+        let s = call("settings.get", &json!({})).unwrap();
+        assert_eq!(s["theme"], json!("dark"));
+        // modules
+        let m = call("modules.list", &json!({})).unwrap();
+        assert_eq!(m.as_array().unwrap().len(), 11);
+        // tasks
+        let t = call("tasks.add", &json!({"title":"việc A"})).unwrap();
+        assert!(t["id"].as_i64().unwrap() > 0);
+        let list = call("tasks.list", &json!({})).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        // notifications
+        let n = call("notifications.add", &json!({"title":"hi","body":"x"})).unwrap();
+        let nid = n["id"].as_i64().unwrap();
+        assert_eq!(call("notifications.unread", &json!({})).unwrap(), json!(1));
+        call("notifications.dismiss", &json!({"id": nid})).unwrap();
+        assert_eq!(call("notifications.unread", &json!({})).unwrap(), json!(0));
+        // reminders
+        call("reminders.add", &json!({"body":"uống nước","remindAt": now_ms() + 60000})).unwrap();
+        assert_eq!(call("reminders.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+}

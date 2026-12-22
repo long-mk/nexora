@@ -1,0 +1,217 @@
+using System;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace Nexora.App;
+
+public partial class DashboardWindow : Window
+{
+    private static readonly Brush Fg = new SolidColorBrush(Color.FromRgb(0xF2, 0xF3, 0xF5));
+    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x9A, 0xA0, 0xA6));
+
+    public DashboardWindow()
+    {
+        InitializeComponent();
+        Loaded += (_, _) => Show("overview");
+    }
+
+    private void Nav_Click(object sender, RoutedEventArgs e) => Show((string)((Button)sender).Tag);
+
+    private void Show(string page)
+    {
+        PageOverview.Visibility = On(page, "overview");
+        PageSystem.Visibility = On(page, "system");
+        PageNotif.Visibility = On(page, "notif");
+        PageProd.Visibility = On(page, "prod");
+        PageSettings.Visibility = On(page, "settings");
+        switch (page)
+        {
+            case "overview": LoadOverview(); break;
+            case "system": LoadSystem(); break;
+            case "notif": LoadNotif(); break;
+            case "prod": LoadProd(); break;
+            case "settings": LoadSettings(); break;
+        }
+    }
+
+    private static Visibility On(string cur, string page) => cur == page ? Visibility.Visible : Visibility.Collapsed;
+
+    private static JsonElement J(string op, string? arg = null)
+    {
+        string raw = CoreNative.Call(op, arg);
+        return JsonDocument.Parse(raw).RootElement.Clone();
+    }
+
+    private static Border Card(string title, string value)
+    {
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock { Text = title, Foreground = Muted, FontSize = 12 });
+        sp.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 20, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0) });
+        return new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14),
+            Margin = new Thickness(0, 0, 12, 12),
+            MinWidth = 180,
+            Child = sp,
+        };
+    }
+
+    private static string FmtUptime(ulong secs)
+    {
+        var ts = TimeSpan.FromSeconds(secs);
+        return ts.TotalDays >= 1 ? $"{(int)ts.TotalDays}d {ts.Hours}h" : $"{ts.Hours}h {ts.Minutes}m";
+    }
+
+    private void LoadOverview()
+    {
+        OverviewInfo.Text = $"Core {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · DB {App.DbPath}";
+        OverviewCards.Children.Clear();
+        if (CoreNative.TryGetMetrics(out var m))
+        {
+            OverviewCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%"));
+            OverviewCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1}/{m.MemTotal / 1073741824.0:F0} GB"));
+            OverviewCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}%" : "—"));
+            var n = J("notifications.unread");
+            OverviewCards.Children.Add(Card("Chưa đọc", n.ToString()));
+        }
+    }
+
+    private void LoadSystem()
+    {
+        SystemCards.Children.Clear();
+        if (CoreNative.TryGetMetrics(out var m))
+        {
+            SystemCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%"));
+            SystemCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1} / {m.MemTotal / 1073741824.0:F1} GB"));
+            SystemCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}% {(m.Charging == 1 ? "⚡" : "")}" : "Không có pin"));
+            SystemCards.Children.Add(Card("Uptime", FmtUptime(m.UptimeSecs)));
+        }
+        else SystemCards.Children.Add(Card("System", "unavailable"));
+    }
+
+    private void RefreshSystem(object sender, RoutedEventArgs e) => LoadSystem();
+
+    private void LoadNotif()
+    {
+        NotifList.Items.Clear();
+        foreach (var n in J("notifications.list", "{\"includeDismissed\":false}").EnumerateArray())
+        {
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = n.GetProperty("title").GetString(), Foreground = Fg, FontWeight = FontWeights.SemiBold });
+            if (n.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
+                sp.Children.Add(new TextBlock { Text = body.GetString(), Foreground = Muted, FontSize = 12 });
+            Grid.SetColumn(sp, 0);
+            g.Children.Add(sp);
+            long id = n.GetProperty("id").GetInt64();
+            var del = new Button { Content = "Bỏ qua", Style = (Style)FindResource("GhostBtn") };
+            del.Click += (_, _) => { CoreNative.Call("notifications.dismiss", $"{{\"id\":{id}}}"); LoadNotif(); };
+            Grid.SetColumn(del, 1);
+            g.Children.Add(del);
+            row.Child = g;
+            NotifList.Items.Add(row);
+        }
+    }
+
+    private void MarkAllRead(object sender, RoutedEventArgs e) { CoreNative.Call("notifications.readAll"); LoadNotif(); }
+    private void AddTestNotif(object sender, RoutedEventArgs e)
+    {
+        CoreNative.Call("notifications.add", "{\"title\":\"Xin chào\",\"body\":\"Từ Dashboard\",\"source\":\"dashboard\"}");
+        LoadNotif();
+    }
+
+    private void LoadProd()
+    {
+        TaskList.Items.Clear();
+        foreach (var t in J("tasks.list").EnumerateArray())
+        {
+            long id = t.GetProperty("id").GetInt64();
+            bool done = t.GetProperty("done").GetBoolean();
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            var chk = new CheckBox { Content = t.GetProperty("title").GetString(), Foreground = Fg, IsChecked = done, VerticalAlignment = VerticalAlignment.Center };
+            chk.Click += (_, _) => { CoreNative.Call("tasks.toggle", $"{{\"id\":{id}}}"); LoadProd(); };
+            var del = new Button { Content = "✕", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(8, 0, 0, 0) };
+            del.Click += (_, _) => { CoreNative.Call("tasks.delete", $"{{\"id\":{id}}}"); LoadProd(); };
+            row.Children.Add(chk);
+            row.Children.Add(del);
+            TaskList.Items.Add(row);
+        }
+
+        NoteList.Items.Clear();
+        foreach (var nt in J("notes.list").EnumerateArray())
+        {
+            long id = nt.GetProperty("id").GetInt64();
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 0, 6),
+            };
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = nt.GetProperty("body").GetString(), Foreground = Fg, TextWrapping = TextWrapping.Wrap });
+            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+            del.Click += (_, _) => { CoreNative.Call("notes.delete", $"{{\"id\":{id}}}"); LoadProd(); };
+            sp.Children.Add(del);
+            row.Child = sp;
+            NoteList.Items.Add(row);
+        }
+    }
+
+    private void AddTask(object sender, RoutedEventArgs e)
+    {
+        string t = TaskInput.Text.Trim();
+        if (t.Length == 0) return;
+        CoreNative.Call("tasks.add", JsonSerializer.Serialize(new { title = t }));
+        TaskInput.Text = "";
+        LoadProd();
+    }
+
+    private void AddNote(object sender, RoutedEventArgs e)
+    {
+        string t = NoteInput.Text.Trim();
+        if (t.Length == 0) return;
+        CoreNative.Call("notes.add", JsonSerializer.Serialize(new { body = t }));
+        NoteInput.Text = "";
+        LoadProd();
+    }
+
+    private void LoadSettings()
+    {
+        ModuleList.Items.Clear();
+        foreach (var m in J("modules.list").EnumerateArray())
+        {
+            string id = m.GetProperty("id").GetString()!;
+            bool en = m.GetProperty("enabled").GetBoolean();
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1b, 0x20)),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 6),
+            };
+            var chk = new CheckBox
+            {
+                Content = m.GetProperty("name").GetString(),
+                Foreground = Fg,
+                IsChecked = en,
+            };
+            chk.Click += (_, _) => CoreNative.Call("modules.set", JsonSerializer.Serialize(new { id, enabled = chk.IsChecked == true }));
+            row.Child = chk;
+            ModuleList.Items.Add(row);
+        }
+    }
+}

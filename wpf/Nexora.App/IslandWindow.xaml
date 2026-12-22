@@ -1,0 +1,59 @@
+<Window x:Class="Nexora.App.IslandWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NEXORA"
+        Width="460" Height="600"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual">
+
+    <!-- Null background → empty areas are click-through; only the pill captures input. -->
+    <Grid Background="{x:Null}">
+        <Border x:Name="Pill"
+                HorizontalAlignment="Center" VerticalAlignment="Top"
+                Width="160" Height="42"
+                CornerRadius="0,0,21,21"
+                Background="#FF0C0D10"
+                BorderBrush="#22FFFFFF" BorderThickness="1"
+                MouseLeftButtonUp="Pill_Click"
+                MouseRightButtonUp="Pill_RightClick"
+                MouseWheel="Pill_Wheel"
+                MouseEnter="Pill_Enter" MouseLeave="Pill_Leave"
+                Cursor="Hand">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.5" Color="#000000"/>
+            </Border.Effect>
+
+            <Grid Margin="14,10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header: dot + clock (+ nav when expanded) -->
+                <Grid Grid.Row="0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="9" Height="9" Fill="#FFFF5F67" Margin="0,0,9,0"/>
+                        <TextBlock x:Name="ClockText" Foreground="#FFF2F3F5" FontSize="14" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Text="--:--"/>
+                        <TextBlock x:Name="PeekLabel" Foreground="#FF9AA0A6" FontSize="11" VerticalAlignment="Center"
+                                   Margin="10,0,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                    <StackPanel x:Name="Nav" Orientation="Horizontal" HorizontalAlignment="Right"
+                                VerticalAlignment="Center" Visibility="Collapsed">
+                        <TextBlock Text="‹" Foreground="#FF9AA0A6" FontSize="16" Margin="0,0,10,0"/>
+                        <TextBlock x:Name="SectionName" Text="Clock" Foreground="#FFF2F3F5" FontSize="12" FontWeight="SemiBold"/>
+                        <TextBlock Text="›" Foreground="#FF9AA0A6" FontSize="16" Margin="10,0,0,0"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Section body (expanded only) -->
+                <StackPanel x:Name="SectionBody" Grid.Row="1" Visibility="Collapsed" Margin="0,12,0,0"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

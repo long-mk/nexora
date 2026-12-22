@@ -1,0 +1,244 @@
+using System;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+
+namespace Nexora.App;
+
+public partial class IslandWindow : Window
+{
+    private enum Edge { Top, Bottom, Left, Right }
+    private Edge _edge = Edge.Top;
+    private bool _expanded;
+    private bool _peek;
+    private int _section;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+
+    private static readonly string[] Sections =
+        { "Clock", "System", "Music", "Clipboard", "Notifications", "Productivity", "Screen", "Hardware" };
+
+    // Sizes per orientation (logical px).
+    private (double w, double h) MiniSize => IsVertical ? (44, 150) : (160, 42);
+    private (double w, double h) PeekSize => IsVertical ? (52, 190) : (210, 56);
+    private (double w, double h) ExpSize => IsVertical ? (220, 430) : (360, 300);
+    private bool IsVertical => _edge is Edge.Left or Edge.Right;
+
+    public IslandWindow()
+    {
+        InitializeComponent();
+        Loaded += OnLoaded;
+        _timer.Tick += (_, _) => Tick();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        LoadEdge();
+        ApplyEdge();
+        Tick();
+        _timer.Start();
+        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") == "1") OpenDashboard();
+    }
+
+    private void LoadEdge()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(CoreNative.Call("settings.get"));
+            if (doc.RootElement.TryGetProperty("island_edge", out var v) && v.ValueKind == JsonValueKind.String)
+                _edge = v.GetString() switch
+                {
+                    "bottom" => Edge.Bottom,
+                    "left" => Edge.Left,
+                    "right" => Edge.Right,
+                    _ => Edge.Top,
+                };
+        }
+        catch { /* keep default */ }
+    }
+
+    private void Tick()
+    {
+        long ms = CoreNative.NowUnixMs();
+        var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+        ClockText.Text = t.ToString(IsVertical ? "HH\nmm" : "HH:mm");
+        if (_expanded && Sections[_section] == "System") RenderSection();
+    }
+
+    private void Pill_Click(object sender, MouseButtonEventArgs e)
+    {
+        _expanded = !_expanded;
+        _peek = false;
+        SetState();
+    }
+
+    private void Pill_Enter(object sender, MouseEventArgs e)
+    {
+        if (_expanded) return;
+        _peek = true;
+        SetState();
+    }
+
+    private void Pill_Leave(object sender, MouseEventArgs e)
+    {
+        if (!_peek) return;
+        _peek = false;
+        SetState();
+    }
+
+    private void Pill_Wheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!_expanded) return;
+        _section = (_section + (e.Delta < 0 ? 1 : Sections.Length - 1)) % Sections.Length;
+        RenderSection();
+    }
+
+    private void Pill_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        var menu = new ContextMenu();
+        AddItem(menu, "Mở Dashboard", OpenDashboard);
+        menu.Items.Add(new Separator());
+        AddItem(menu, "Đặt trên", () => SetEdge(Edge.Top));
+        AddItem(menu, "Đặt dưới", () => SetEdge(Edge.Bottom));
+        AddItem(menu, "Đặt trái", () => SetEdge(Edge.Left));
+        AddItem(menu, "Đặt phải", () => SetEdge(Edge.Right));
+        menu.Items.Add(new Separator());
+        AddItem(menu, "Thoát", () => Application.Current.Shutdown());
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    private DashboardWindow? _dash;
+    private void OpenDashboard()
+    {
+        if (_dash is null)
+        {
+            _dash = new DashboardWindow();
+            _dash.Closed += (_, _) => _dash = null;
+            _dash.Show();
+        }
+        else
+        {
+            _dash.Activate();
+        }
+    }
+
+    private static void AddItem(ContextMenu menu, string text, Action onClick)
+    {
+        var mi = new MenuItem { Header = text };
+        mi.Click += (_, _) => onClick();
+        menu.Items.Add(mi);
+    }
+
+    private void SetEdge(Edge edge)
+    {
+        _edge = edge;
+        ApplyEdge();
+        string key = edge switch
+        {
+            Edge.Bottom => "bottom",
+            Edge.Left => "left",
+            Edge.Right => "right",
+            _ => "top",
+        };
+        CoreNative.Call("settings.set", JsonSerializer.Serialize(new { key = "island_edge", value = key }));
+    }
+
+    private void SetState()
+    {
+        var (w, h) = _expanded ? ExpSize : _peek ? PeekSize : MiniSize;
+        Animate(w, h);
+        Nav.Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed;
+        SectionBody.Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed;
+        PeekLabel.Visibility = _peek && !_expanded ? Visibility.Visible : Visibility.Collapsed;
+        PeekLabel.Text = _expanded ? "" : (CoreNative.AbiVersion() > 0 ? "NEXORA" : "");
+        SectionName.Text = Sections[_section];
+        if (_expanded) RenderSection();
+    }
+
+    private void RenderSection()
+    {
+        SectionBody.Children.Clear();
+        string name = Sections[_section];
+        switch (name)
+        {
+            case "Clock":
+                AddLine(DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime.ToString("dd/MM/yyyy"), 12, false);
+                AddLine("NEXORA · core " + CoreNative.Version(), 11, true);
+                break;
+            case "System":
+                if (CoreNative.TryGetMetrics(out var m))
+                {
+                    double memGb = m.MemTotal / 1073741824.0;
+                    double usedGb = m.MemUsed / 1073741824.0;
+                    AddLine($"CPU   {m.Cpu:F0}%", 13, false);
+                    AddLine($"RAM   {usedGb:F1} / {memGb:F1} GB", 13, false);
+                    AddLine(m.HasBattery == 1 ? $"Pin   {m.BatteryPercent}% {(m.Charging == 1 ? "(đang sạc)" : "")}" : "Pin   không có", 13, false);
+                    AddLine($"Uptime {FormatUptime(m.UptimeSecs)}", 12, true);
+                }
+                else AddLine("Không đọc được metrics", 12, true);
+                break;
+            default:
+                AddLine(name, 14, false);
+                AddLine("Chưa port sang WPF (sắp tới)", 11, true);
+                break;
+        }
+    }
+
+    private void AddLine(string text, double size, bool muted)
+    {
+        SectionBody.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            Margin = new Thickness(0, 2, 0, 2),
+            Foreground = muted ? new SolidColorBrush(Color.FromRgb(0x9A, 0xA0, 0xA6)) : new SolidColorBrush(Color.FromRgb(0xF2, 0xF3, 0xF5)),
+        });
+    }
+
+    private static string FormatUptime(ulong secs)
+    {
+        var ts = TimeSpan.FromSeconds(secs);
+        return ts.TotalDays >= 1 ? $"{(int)ts.TotalDays} ngày {ts.Hours}h" : $"{ts.Hours}h {ts.Minutes}m";
+    }
+
+    private void Animate(double w, double h)
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var dur = TimeSpan.FromMilliseconds(220);
+        Pill.BeginAnimation(WidthProperty, new DoubleAnimation(w, dur) { EasingFunction = ease });
+        Pill.BeginAnimation(HeightProperty, new DoubleAnimation(h, dur) { EasingFunction = ease });
+    }
+
+    private void ApplyEdge()
+    {
+        var wa = SystemParameters.WorkArea;
+        switch (_edge)
+        {
+            case Edge.Bottom:
+                Left = wa.X + (wa.Width - Width) / 2; Top = wa.Bottom - Height;
+                Pill.HorizontalAlignment = HorizontalAlignment.Center; Pill.VerticalAlignment = VerticalAlignment.Bottom;
+                Pill.CornerRadius = new CornerRadius(21, 21, 0, 0);
+                break;
+            case Edge.Left:
+                Left = wa.X; Top = wa.Y + (wa.Height - Height) / 2;
+                Pill.HorizontalAlignment = HorizontalAlignment.Left; Pill.VerticalAlignment = VerticalAlignment.Center;
+                Pill.CornerRadius = new CornerRadius(0, 21, 21, 0);
+                break;
+            case Edge.Right:
+                Left = wa.Right - Width; Top = wa.Y + (wa.Height - Height) / 2;
+                Pill.HorizontalAlignment = HorizontalAlignment.Right; Pill.VerticalAlignment = VerticalAlignment.Center;
+                Pill.CornerRadius = new CornerRadius(21, 0, 0, 21);
+                break;
+            default: // Top
+                Left = wa.X + (wa.Width - Width) / 2; Top = wa.Y;
+                Pill.HorizontalAlignment = HorizontalAlignment.Center; Pill.VerticalAlignment = VerticalAlignment.Top;
+                Pill.CornerRadius = new CornerRadius(0, 0, 21, 21);
+                break;
+        }
+        SetState();
+    }
+}
