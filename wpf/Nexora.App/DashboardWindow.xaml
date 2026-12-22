@@ -148,9 +148,9 @@
             </ScrollViewer>
 
             <ScrollViewer x:Name="PageShelf" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                <StackPanel>
+                <StackPanel AllowDrop="True" DragOver="Shelf_DragOver" Drop="Shelf_Drop">
                     <TextBlock Text="File Shelf" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
-                    <TextBlock Text="Kệ lưu nhanh các file hay dùng. Không di chuyển file gốc." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
+                    <TextBlock Text="Kệ lưu nhanh các file hay dùng. Kéo-thả file vào đây hoặc bấm “Thêm file”. Không di chuyển file gốc." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,12">
                         <Button Content="➕ Thêm file" Style="{StaticResource GhostBtn}" Click="AddShelfFiles"/>
                         <Button Content="Xoá tất cả" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="ClearShelf"/>
@@ -179,6 +179,13 @@
                     </StackPanel>
                     <TextBlock Text="Modules (bật = hiện trên Island)" Foreground="{DynamicResource MutedBrush}" Margin="0,20,0,8"/>
                     <ItemsControl x:Name="ModuleList"/>
+                    <TextBlock Text="Dữ liệu" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" Margin="0,20,0,8"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Số mục clipboard giữ lại:" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Width="180"/>
+                        <ComboBox x:Name="ClipKeep" Width="100" SelectionChanged="ClipKeep_Changed"/>
+                    </StackPanel>
+                    <TextBlock Text="Giới thiệu" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" Margin="0,20,0,8"/>
+                    <TextBlock x:Name="AboutInfo" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
             </ScrollViewer>
         </Grid>

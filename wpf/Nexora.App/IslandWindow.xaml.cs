@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -34,13 +35,74 @@ public partial class IslandWindow : Window
         _timer.Tick += (_, _) => Tick();
     }
 
+    private HotkeyManager? _hotkeys;
+    private CommandPaletteWindow? _palette;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        _hotkeys = new HotkeyManager(this);
+        uint ctrlAlt = HotkeyManager.MOD_CONTROL | HotkeyManager.MOD_ALT;
+        _hotkeys.Register(ctrlAlt | HotkeyManager.MOD_SHIFT, 0x4B, TogglePalette); // Ctrl+Alt+Shift+K
+        _hotkeys.Register(ctrlAlt, 0x44, () => ShowDashboard());                   // Ctrl+Alt+D
+        _hotkeys.Register(ctrlAlt, 0x49, ToggleExpand);                             // Ctrl+Alt+I
+    }
+
+    private void ToggleExpand()
+    {
+        _expanded = !_expanded;
+        _peek = false;
+        SetState();
+    }
+
+    private void TogglePalette()
+    {
+        if (_palette is { IsLoaded: true }) { _palette.Close(); return; }
+        _palette = new CommandPaletteWindow(BuildCommands());
+        _palette.Closed += (_, _) => _palette = null;
+        _palette.Show();
+        _palette.Activate();
+    }
+
+    private List<CommandItem> BuildCommands()
+    {
+        var list = new List<CommandItem>
+        {
+            new("Mở Dashboard", "cửa sổ quản lý", () => ShowDashboard()),
+            new("Chụp màn hình", "ảnh toàn màn hình", () => ScreenCapture.CapturePrimary()),
+            new("Đổi chủ đề (tối/sáng)", "appearance", () =>
+            {
+                Settings.Set("theme", Settings.Str("theme", "dark") == "dark" ? "light" : "dark");
+                Theme.Apply();
+            }),
+            new("Đóng Island", "ẩn pill", ToggleExpand),
+            new("Thoát NEXORA", "quit", () => Application.Current.Shutdown()),
+        };
+        foreach (var (tag, label) in new[]
+        {
+            ("overview","Overview"),("system","System"),("hardware","Hardware"),
+            ("notif","Notifications"),("prod","Productivity"),("reminders","Reminders"),
+            ("clip","Clipboard"),("screen","Screen Tools"),("music","Music"),
+            ("shelf","File Shelf"),("settings","Settings"),
+        })
+        {
+            string t = tag;
+            list.Add(new CommandItem($"Tới {label}", "dashboard", () => ShowDashboard(t)));
+        }
+        return list;
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         LoadEdge();
         ApplyEdge();
         Tick();
         _timer.Start();
-        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") is { Length: > 0 } d) ShowDashboard(d == "1" ? null : d);
+        if (Environment.GetEnvironmentVariable("NEXORA_OPEN_DASH") is { Length: > 0 } d)
+        {
+            if (d == "palette") TogglePalette();
+            else ShowDashboard(d == "1" ? null : d);
+        }
     }
 
     private void LoadEdge()
@@ -94,6 +156,25 @@ public partial class IslandWindow : Window
         if (!_expanded) return;
         _section = (_section + (e.Delta < 0 ? 1 : Sections.Length - 1)) % Sections.Length;
         RenderSection();
+    }
+
+    private void Pill_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void Pill_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        var files = (string[])e.Data.GetData(DataFormats.FileDrop);
+        foreach (var f in files)
+            CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path = f, name = System.IO.Path.GetFileName(f) }));
+        int idx = Array.IndexOf(Sections, "Shelf");
+        if (idx >= 0) _section = idx;
+        _expanded = true;
+        _peek = false;
+        SetState();
     }
 
     private void Pill_RightClick(object sender, MouseButtonEventArgs e)

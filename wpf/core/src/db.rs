@@ -39,7 +39,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              due_at INTEGER, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS reminders(
              id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
-             remind_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+             remind_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+             notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS clipboard_items(
              id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'text',
              content TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -50,6 +51,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              name TEXT NOT NULL, added_at INTEGER NOT NULL);",
     )
     .map_err(|e| format!("migrate: {e}"))?;
+    // Best-effort upgrade for DBs created before the reminders.notified column existed.
+    let _ = conn.execute("ALTER TABLE reminders ADD COLUMN notified INTEGER NOT NULL DEFAULT 0", []);
     seed_modules(conn);
     Ok(())
 }
@@ -288,6 +291,36 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
             let id = arg["id"].as_i64().ok_or("id required")?;
             conn.execute("DELETE FROM reminders WHERE id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "reminders.due" => {
+            let now = now_ms();
+            let mut st = conn
+                .prepare("SELECT id, body, remind_at FROM reminders WHERE done = 0 AND notified = 0 AND remind_at <= ?1 ORDER BY remind_at ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map(params![now], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?, "body": r.get::<_, String>(1)?,
+                        "remindAt": r.get::<_, i64>(2)?,
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().collect()))
+        }
+        "reminders.markNotified" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE reminders SET notified = 1 WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "clipboard.trim" => {
+            let keep = arg["keep"].as_i64().unwrap_or(200).max(0);
+            conn.execute(
+                "DELETE FROM clipboard_items WHERE pinned = 0 AND id NOT IN (SELECT id FROM clipboard_items WHERE pinned = 0 ORDER BY id DESC LIMIT ?1)",
+                params![keep],
+            )
+            .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
         "clipboard.add" => {
@@ -530,6 +563,17 @@ mod tests {
         let _ = std::fs::remove_file(&f);
         call("shelf.clear", &json!({})).unwrap();
         assert_eq!(call("shelf.list", &json!({})).unwrap().as_array().unwrap().len(), 0);
+        // reminders due + markNotified
+        call("reminders.add", &json!({"body":"qua han","remindAt": now_ms() - 1000})).unwrap();
+        let due = call("reminders.due", &json!({})).unwrap();
+        assert_eq!(due.as_array().unwrap().len(), 1, "past reminder should be due");
+        let rid = due[0]["id"].as_i64().unwrap();
+        call("reminders.markNotified", &json!({"id": rid})).unwrap();
+        assert_eq!(call("reminders.due", &json!({})).unwrap().as_array().unwrap().len(), 0);
+        // clipboard trim (the earlier pinned "world" survives clear; keep 2 newest unpinned => 3 total)
+        for i in 0..5 { call("clipboard.add", &json!({"content": format!("trim-{i}")})).unwrap(); }
+        call("clipboard.trim", &json!({"keep": 2})).unwrap();
+        assert_eq!(call("clipboard.list", &json!({})).unwrap().as_array().unwrap().len(), 3);
         let _ = std::fs::remove_file(&path);
     }
 }

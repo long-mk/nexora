@@ -11,6 +11,7 @@ public partial class App : Application
 {
     public static string DbPath { get; private set; } = "";
     public static IslandWindow? Island { get; private set; }
+    public static App? Self { get; private set; }
 
     private Mutex? _mutex;
     private WinForms.NotifyIcon? _tray;
@@ -18,6 +19,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        Self = this;
 
         // Single instance: a second launch exits quietly (keeps one pill on screen).
         _mutex = new Mutex(initiallyOwned: true, @"Local\NexoraWpf.SingleInstance", out bool isNew);
@@ -41,6 +43,14 @@ public partial class App : Application
         Island = new IslandWindow();
         Island.Show();
         SetupTray();
+        ReminderScheduler.Start();
+
+        if (!Settings.Bool("first_run_done", false))
+        {
+            var w = new WelcomeWindow();
+            w.Closed += (_, _) => Settings.Set("first_run_done", true);
+            w.Show();
+        }
 
         if (Environment.GetEnvironmentVariable("NEXORA_CAPTURE") == "1")
             ScreenCapture.CapturePrimary();
@@ -48,9 +58,12 @@ public partial class App : Application
 
     private void SetupTray()
     {
+        Drawing.Icon icon;
+        try { icon = new Drawing.Icon(Path.Combine(AppContext.BaseDirectory, "app.ico")); }
+        catch { icon = Drawing.SystemIcons.Application; }
         _tray = new WinForms.NotifyIcon
         {
-            Icon = Drawing.SystemIcons.Application,
+            Icon = icon,
             Visible = true,
             Text = "NEXORA",
         };
@@ -63,6 +76,12 @@ public partial class App : Application
     }
 
     public static void OpenDashboard() => Island?.ShowDashboard();
+
+    public static void ShowBalloon(string title, string body)
+    {
+        try { Self?._tray?.ShowBalloonTip(4000, title, body, WinForms.ToolTipIcon.Info); }
+        catch { /* balloon is best-effort */ }
+    }
 
     protected override void OnExit(ExitEventArgs e)
     {

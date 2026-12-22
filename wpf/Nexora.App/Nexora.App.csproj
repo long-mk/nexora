@@ -11,7 +11,12 @@
     <AssemblyName>Nexora</AssemblyName>
     <RootNamespace>Nexora.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="app.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <!-- WinForms/Drawing are used only via explicit aliases; drop their SDK global usings
        so WPF types (Application, Brush, Button, MouseEventArgs) stay unambiguous. -->

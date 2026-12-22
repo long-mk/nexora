@@ -23,6 +23,7 @@
                 MouseRightButtonUp="Pill_RightClick"
                 MouseWheel="Pill_Wheel"
                 MouseEnter="Pill_Enter" MouseLeave="Pill_Leave"
+                AllowDrop="True" DragOver="Pill_DragOver" Drop="Pill_Drop"
                 Cursor="Hand">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.5" Color="#000000"/>

@@ -479,6 +479,20 @@ public partial class DashboardWindow : Window
 
     private void ClearShelf(object sender, RoutedEventArgs e) { CoreNative.Call("shelf.clear"); LoadShelf(); }
 
+    private void Shelf_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void Shelf_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        foreach (var f in (string[])e.Data.GetData(DataFormats.FileDrop))
+            CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path = f, name = Path.GetFileName(f) }));
+        LoadShelf();
+    }
+
     private void SetThemeDark(object sender, RoutedEventArgs e) { Settings.Set("theme", "dark"); Theme.Apply(); Show(_page); }
     private void SetThemeLight(object sender, RoutedEventArgs e) { Settings.Set("theme", "light"); Theme.Apply(); Show(_page); }
     private void ToggleAutostart(object sender, RoutedEventArgs e)
@@ -487,9 +501,30 @@ public partial class DashboardWindow : Window
         else { Autostart.Disable(); Settings.Set("autostart", false); }
     }
 
+    private void ClipKeep_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSettings) return;
+        if (ClipKeep.SelectedItem is int k)
+        {
+            Settings.Set("clip_keep", k.ToString());
+            CoreNative.Call("clipboard.trim", $"{{\"keep\":{k}}}");
+        }
+    }
+
+    private bool _loadingSettings;
     private void LoadSettings()
     {
+        _loadingSettings = true;
         AutostartChk.IsChecked = Autostart.IsEnabled();
+
+        if (ClipKeep.Items.Count == 0)
+            foreach (int k in new[] { 50, 100, 200, 500 }) ClipKeep.Items.Add(k);
+        int keep = int.TryParse(Settings.Str("clip_keep", "200"), out var kk) ? kk : 200;
+        ClipKeep.SelectedItem = keep;
+
+        AboutInfo.Text = $"NEXORA (WPF) · app {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · " +
+                         $"{J("modules.list").GetArrayLength()} modules\nDB: {App.DbPath}";
+        _loadingSettings = false;
 
         AccentRow.Children.Clear();
         string[] accents = { "#FF6A00", "#3B82F6", "#22C55E", "#A855F7", "#EF4444", "#EAB308" };

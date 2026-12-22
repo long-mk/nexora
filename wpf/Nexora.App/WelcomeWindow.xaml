@@ -1,0 +1,14 @@
+<Window x:Class="Nexora.App.WelcomeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Chào mừng" Width="500" Height="340"
+        WindowStartupLocation="CenterScreen" Topmost="True" ShowInTaskbar="True"
+        Background="{DynamicResource BgBrush}">
+    <StackPanel Margin="28">
+        <TextBlock Text="Chào mừng đến NEXORA" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+        <TextBlock Margin="0,14,0,0" Foreground="{DynamicResource FgBrush}" TextWrapping="Wrap" LineHeight="22"
+                   Text="• Pill nổi ở mép màn hình — rê chuột để xem trước, click để mở, cuộn để đổi ngăn.&#x0a;• Ctrl+Alt+Shift+K: Command Palette  ·  Ctrl+Alt+D: Dashboard  ·  Ctrl+Alt+I: đóng/mở pill.&#x0a;• Kéo-thả file lên pill để đưa vào File Shelf.&#x0a;• Chuột phải pill: đổi cạnh, mở Dashboard, thoát.&#x0a;• Cài đặt (theme, màu nhấn, autostart, retention) trong Dashboard → Settings."/>
+        <Button Content="Bắt đầu" Style="{StaticResource GhostBtn}" HorizontalAlignment="Right"
+                Margin="0,18,0,0" Click="Close_Click"/>
+    </StackPanel>
+</Window>
