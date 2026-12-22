@@ -26,10 +26,19 @@ public static class ProdScheduler
 
     public static void Start()
     {
+        if (_timer is not null) return;
         if (PomoRemainingSec == 0) PomoRemainingSec = WorkMin * 60;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
+    }
+
+    /// Stop the 1s tick (productivity module disabled). State is preserved and resumes on Start().
+    public static void Stop()
+    {
+        if (_timer is null) return;
+        _timer.Stop();
+        _timer = null;
     }
 
     private static void Tick()

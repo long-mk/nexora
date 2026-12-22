@@ -23,7 +23,17 @@ public static class NotifyWatcher
         if (on == Enabled) { if (on && _timer is null) Start(); return; }
         Enabled = on;
         if (on) Start();
-        else _timer?.Stop();
+        else Stop();
+    }
+
+    /// Stop UIA polling and release the timer (notifications module disabled).
+    public static void Stop()
+    {
+        if (_timer is null) return;
+        _timer.Stop();
+        _timer = null;
+        Enabled = false;
+        _seen.Clear();
     }
 
     private static void Start()

@@ -16,9 +16,19 @@ public static class MusicMonitor
 
     public static void Start()
     {
+        if (_timer is not null) return;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _timer.Tick += async (_, _) => await PollAsync();
         _timer.Start();
+    }
+
+    /// Stop SMTC polling and release the timer (music module disabled).
+    public static void Stop()
+    {
+        if (_timer is null) return;
+        _timer.Stop();
+        _timer = null;
+        Current = null;
     }
 
     private static async Task PollAsync()

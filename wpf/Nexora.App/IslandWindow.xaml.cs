@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Windows;
@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using System.Threading.Tasks;
 
 namespace Nexora.App;
 
@@ -20,15 +21,24 @@ public partial class IslandWindow : Window
     private bool _expanded;
     private bool _peek;
     private int _section;
+    private bool _measuring;   // true while ExpandedLength() renders every section just to measure → skip async image loads
+    private int _renderEpoch;  // bumped each RenderSection so stale async loads don't touch the tree
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
 
-    private static readonly string[] Sections =
-        { "Clock", "System", "Music", "Clipboard", "Notifications", "Productivity", "Screen", "Hardware", "Shelf" };
+    // Built dynamically from enabled feature-modules (see RebuildSections). Clock is always present.
+    private List<string> Sections = new() { "Clock" };
+
+    private static readonly Dictionary<string, string> SectionGlyphs = new()
+    {
+        ["Clock"] = "\uE823", ["System"] = "\uE9D9", ["Music"] = "\uEC4F", ["Clipboard"] = "\uE77F",
+        ["Notifications"] = "\uEA8F", ["Productivity"] = "\uE73E", ["Screen"] = "\uE7F4",
+        ["Hardware"] = "\uE950", ["Shelf"] = "\uE8B7",
+    };
 
     // Sizes per orientation (logical px).
     private (double w, double h) MiniSize => IsVertical ? (64, 100) : (112, 40);
     private (double w, double h) PeekSize => IsVertical ? (70, 132) : (178, 56);
-    private (double w, double h) ExpSize => IsVertical ? (250, 430) : (340, 300);
+    private (double w, double h) ExpSize => IsVertical ? (300, 540) : (430, 380);
     private bool IsVertical => _edge is Edge.Left or Edge.Right;
 
     public IslandWindow()
@@ -113,6 +123,8 @@ public partial class IslandWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        RebuildSections();          // sections from enabled modules (before restoring the saved one)
+        ModuleManager.Changed += RefreshModules; // live-refresh when a module is toggled in the Dashboard
         LoadEdge();
         LoadSection();
         ApplyEdge();
@@ -130,9 +142,13 @@ public partial class IslandWindow : Window
         }
         if (Environment.GetEnvironmentVariable("NEXORA_PILL_SECTION") is { Length: > 0 } sec)
         {
-            int si = Array.IndexOf(Sections, sec);
+            int si = Sections.IndexOf(sec);
             if (si >= 0) { _section = si; _expanded = true; _peek = false; SetState(); }
         }
+        // One-shot trim once the UI has settled, so the pill's idle footprint is low from the start.
+        var boot = new DispatcherTimer { Interval = TimeSpan.FromSeconds(9) };
+        boot.Tick += (_, _) => { boot.Stop(); MemoryTrim.TrimWorkingSet(); };
+        boot.Start();
     }
 
     private void LoadEdge()
@@ -144,9 +160,7 @@ public partial class IslandWindow : Window
                 _edge = v.GetString() switch
                 {
                     "bottom" => Edge.Bottom,
-                    "left" => Edge.Left,
-                    "right" => Edge.Right,
-                    _ => Edge.Top,
+                    _ => Edge.Top, // vertical (left/right) docking removed → coerce to top
                 };
             if (doc.RootElement.TryGetProperty("island_align", out var av) && av.ValueKind == JsonValueKind.String)
                 _align = av.GetString() switch { "start" => Align.Start, "end" => Align.End, _ => Align.Center };
@@ -159,14 +173,41 @@ public partial class IslandWindow : Window
         try
         {
             using var doc = JsonDocument.Parse(CoreNative.Call("settings.get"));
-            if (doc.RootElement.TryGetProperty("island_section", out var v) && v.ValueKind == JsonValueKind.String
-                && int.TryParse(v.GetString(), out var s) && s >= 0 && s < Sections.Length)
-                _section = s;
+            if (doc.RootElement.TryGetProperty("island_section", out var v) && v.ValueKind == JsonValueKind.String)
+            {
+                int idx = Sections.IndexOf(v.GetString() ?? "");
+                if (idx >= 0) _section = idx;
+            }
         }
         catch { /* keep default */ }
     }
 
-    private void SaveSection() => Settings.Set("island_section", _section.ToString());
+    private void SaveSection()
+    {
+        if (_section >= 0 && _section < Sections.Count) Settings.Set("island_section", Sections[_section]);
+    }
+
+    /// Rebuild the visible section list from enabled modules, preserving the current section if still present.
+    private void RebuildSections()
+    {
+        string cur = (_section >= 0 && _section < Sections.Count) ? Sections[_section] : "Clock";
+        var list = new List<string> { "Clock" };
+        foreach (var (id, sec) in ModuleManager.PillSections)
+            if (ModuleManager.IsEnabled(id)) list.Add(sec);
+        Sections = list;
+        int idx = list.IndexOf(cur);
+        _section = idx >= 0 ? idx : 0;
+    }
+
+    /// Public entry the app calls when feature-modules change: refresh sections + re-measure + re-render.
+    public void RefreshModules()
+    {
+        RebuildSections();
+        _cachedLen = 0; // section set changed → the longest-section measurement is stale
+        UpdateHeader();
+        if (_expanded) { RenderSection(); Animate(ExpSize.w, ExpandedLength()); }
+        else SetState();
+    }
 
     private void Tick()
     {
@@ -181,7 +222,32 @@ public partial class IslandWindow : Window
             try { active = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32() > 0; }
             catch { }
         }
-        Dot.Opacity = active ? 1.0 : 0.32;
+        SetDotActive(active);
+
+        // When idle (collapsed), periodically return the resident set to the OS so the pill's reported
+        // memory stays low. Cheap (no GC); runs ~every 40s.
+        if (!_expanded && ++_idleTicks >= 40) { _idleTicks = 0; MemoryTrim.TrimWorkingSet(); }
+    }
+
+    private int _idleTicks;
+
+    private bool _dotActive;
+    /// Active status dot gently pulses; idle dot is a steady dim. Only re-animates on state change.
+    private void SetDotActive(bool active)
+    {
+        if (active == _dotActive) return;
+        _dotActive = active;
+        if (active)
+        {
+            var pulse = new DoubleAnimation(0.55, 1.0, TimeSpan.FromSeconds(1.1))
+            { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+            Dot.BeginAnimation(UIElement.OpacityProperty, pulse);
+        }
+        else
+        {
+            Dot.BeginAnimation(UIElement.OpacityProperty, null);
+            Dot.Opacity = 0.32;
+        }
     }
 
     private bool _dragging;
@@ -200,6 +266,7 @@ public partial class IslandWindow : Window
         Pill.CaptureMouse();
     }
 
+
     private void Pill_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_dragging) return;
@@ -215,18 +282,37 @@ public partial class IslandWindow : Window
 
     private void Pill_Click(object sender, MouseButtonEventArgs e)
     {
-        if (_dragging && _dragMoved)
-        {
-            _dragging = false;
-            _dragMoved = false;
-            Pill.ReleaseMouseCapture();
-            SnapToNearest();
-            return;
-        }
+        bool wasDragging = _dragging;
+        bool moved = _dragMoved;
         _dragging = false;
+        _dragMoved = false;
+        // CRITICAL: release the mouse capture taken in Pill_MouseDown, otherwise the pill keeps capturing
+        // every pointer event after the first expand-click and child buttons (open file / image / copy) die.
+        if (Pill.IsMouseCaptured) Pill.ReleaseMouseCapture();
+
+        if (wasDragging && moved) { SnapToNearest(); return; } // finished a drag → snap, don't toggle
+
+        // Click while expanded on interactive content (body / nav) must NOT collapse the pill.
+        if (_expanded && (IsInside(e.OriginalSource as DependencyObject, SectionBody)
+                       || IsInside(e.OriginalSource as DependencyObject, Nav)))
+            return;
         _expanded = !_expanded;
         _peek = false;
         SetState();
+    }
+
+    /// True if `node` is a descendant of (or equal to) `ancestor`, walking visual then logical parents.
+    private static bool IsInside(DependencyObject? node, DependencyObject? ancestor)
+    {
+        if (node is null || ancestor is null) return false;
+        while (node is not null)
+        {
+            if (ReferenceEquals(node, ancestor)) return true;
+            node = node is Visual
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
+        }
+        return false;
     }
 
     private void SnapToNearest()
@@ -238,17 +324,9 @@ public partial class IslandWindow : Window
         var tl = Pill.PointToScreen(new Point(0, 0));
         var br = Pill.PointToScreen(new Point(Pill.ActualWidth, Pill.ActualHeight));
         double cx = (tl.X + br.X) / 2 / dpi, cy = (tl.Y + br.Y) / 2 / dpi;
-        double dTop = cy - wa.Y, dBottom = wa.Bottom - cy, dLeft = cx - wa.X, dRight = wa.Right - cx;
-        double min = Math.Min(Math.Min(dTop, dBottom), Math.Min(dLeft, dRight));
-        if (min == dTop) _edge = Edge.Top;
-        else if (min == dBottom) _edge = Edge.Bottom;
-        else if (min == dLeft) _edge = Edge.Left;
-        else _edge = Edge.Right;
-
-        if (_edge is Edge.Top or Edge.Bottom)
-            _align = cx < wa.X + wa.Width / 3 ? Align.Start : cx > wa.X + 2 * wa.Width / 3 ? Align.End : Align.Center;
-        else
-            _align = cy < wa.Y + wa.Height / 3 ? Align.Start : cy > wa.Y + 2 * wa.Height / 3 ? Align.End : Align.Center;
+        // Horizontal edges only: snap to top or bottom (vertical-edge docking removed).
+        _edge = (cy - wa.Y) <= (wa.Bottom - cy) ? Edge.Top : Edge.Bottom;
+        _align = cx < wa.X + wa.Width / 3 ? Align.Start : cx > wa.X + 2 * wa.Width / 3 ? Align.End : Align.Center;
 
         ApplyEdge();
         SavePlacement();
@@ -268,13 +346,30 @@ public partial class IslandWindow : Window
         SetState();
     }
 
-    private void Pill_Wheel(object sender, MouseWheelEventArgs e)
+    private void ArrowR_Click(object sender, RoutedEventArgs e) { GoSection(1); }
+    private void ArrowL_Click(object sender, RoutedEventArgs e) { GoSection(Sections.Count - 1); }
+
+    /// Wheel split by zone so scrolling and section-nav never fight:
+    /// • over the scrollable body → plain wheel scrolls the content (event left unhandled → ScrollViewer).
+    /// • over the header/nav (not the body) → wheel switches sections.
+    /// • Shift + wheel anywhere → switches sections (power shortcut).
+    private void Pill_PreviewWheel(object sender, MouseWheelEventArgs e)
     {
         if (!_expanded) return;
-        _section = (_section + (e.Delta < 0 ? 1 : Sections.Length - 1)) % Sections.Length;
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+        if (!shift && BodyScroll.IsMouseOver) return; // pointer over content → let it scroll
+        e.Handled = true;
+        GoSection(e.Delta < 0 ? 1 : Sections.Count - 1);
+    }
+
+    /// Change section by `step` (forward or wrap-around-back) and re-render. Shared by wheel + nav arrows.
+    private void GoSection(int step)
+    {
+        _section = (_section + step) % Sections.Count;
         SaveSection();
         UpdateHeader();
         RenderSection();
+        BodyScroll.ScrollToVerticalOffset(0);
         Animate(ExpSize.w, ExpandedLength());
         PlayEnter();
     }
@@ -291,7 +386,7 @@ public partial class IslandWindow : Window
         var files = (string[])e.Data.GetData(DataFormats.FileDrop);
         foreach (var f in files)
             CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path = f, name = System.IO.Path.GetFileName(f) }));
-        int idx = Array.IndexOf(Sections, "Shelf");
+        int idx = Sections.IndexOf("Shelf");
         if (idx >= 0) { _section = idx; SaveSection(); }
         _expanded = true;
         _peek = false;
@@ -310,7 +405,17 @@ public partial class IslandWindow : Window
         if (_dash is null)
         {
             _dash = new DashboardWindow();
-            _dash.Closed += (_, _) => _dash = null;
+            _dash.Closed += (_, _) =>
+            {
+                _dash = null;
+                // Dashboard (thumbnails, lists) is the heavy surface — return its memory to the OS.
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+                    t.Tick += (_, __) => { t.Stop(); MemoryTrim.Run(); };
+                    t.Start();
+                }), DispatcherPriority.ApplicationIdle);
+            };
             _dash.Show();
         }
         else
@@ -369,7 +474,7 @@ public partial class IslandWindow : Window
         if (_expanded)
         {
             Nav.Visibility = Visibility.Visible;
-            SectionBody.Visibility = Visibility.Visible;
+            BodyScroll.Visibility = Visibility.Visible;
             PeekLabel.Visibility = Visibility.Collapsed;
             UpdateHeader();
             RenderSection();
@@ -382,7 +487,8 @@ public partial class IslandWindow : Window
             var (w, h) = _peek ? PeekSize : MiniSize;
             Animate(w, h);
             Nav.Visibility = Visibility.Collapsed;
-            SectionBody.Visibility = Visibility.Collapsed;
+            BodyScroll.Visibility = Visibility.Collapsed;
+            BodyScroll.ScrollToVerticalOffset(0);
             PeekLabel.Visibility = _peek && !IsVertical ? Visibility.Visible : Visibility.Collapsed;
             PeekLabel.Text = _peek && !IsVertical && CoreNative.AbiVersion() > 0 ? "NEXORA" : "";
             UpdateHeader();
@@ -441,9 +547,10 @@ public partial class IslandWindow : Window
         if (_cachedLen > 0) return _cachedLen;
         double max = 0;
         int saved = _section;
+        _measuring = true;
         try
         {
-            for (int i = 0; i < Sections.Length; i++)
+            for (int i = 0; i < Sections.Count; i++)
             {
                 _section = i;
                 RenderSection();
@@ -454,7 +561,7 @@ public partial class IslandWindow : Window
                 }
             }
         }
-        finally { _section = saved; RenderSection(); }
+        finally { _measuring = false; _section = saved; RenderSection(); }
         double cap = Math.Max(160, SystemParameters.WorkArea.Height - 70);
         _cachedLen = Math.Max(120, Math.Min(max + 24 + Pill.BorderThickness.Top + Pill.BorderThickness.Bottom, cap));
         return _cachedLen;
@@ -462,21 +569,20 @@ public partial class IslandWindow : Window
 
     private void UpdateHeader()
     {
-        SectionName.Text = Sections[_section];
-        SectionGlyph.Text = Glyphs[_section];
+        string name = Sections[_section];
+        SectionName.Text = name;
+        SectionGlyph.Text = SectionGlyphs.TryGetValue(name, out var g) ? g : "\uE823";
     }
-
-    private static readonly string[] Glyphs = { "\uE823", "\uE9D9", "\uEC4F", "\uE77F", "\uEA8F", "\uE73E", "\uE7F4", "\uE950", "\uE8B7" };
 
     private void RenderSection()
     {
+        _renderEpoch++;
         SectionBody.Children.Clear();
         string name = Sections[_section];
         switch (name)
         {
             case "Clock":
                 AddLine(DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime.ToString("dd/MM/yyyy"), 12, false);
-                AddLine("NEXORA · core " + CoreNative.Version(), 11, true);
                 break;
             case "System":
                 if (CoreNative.TryGetMetrics(out var m))
@@ -496,11 +602,10 @@ public partial class IslandWindow : Window
                     var r = doc.RootElement;
                     AddLine(r.GetProperty("cpuBrand").GetString() ?? "—", 12, false);
                     AddLine($"{r.GetProperty("physicalCores").GetInt32()}C / {r.GetProperty("logicalCores").GetInt32()}T · {r.GetProperty("cpuArch").GetString()}", 11, true);
-                    if (CoreNative.TryGetMetrics(out var hm))
-                    {
-                        AddGauge("RAM", hm.MemTotal > 0 ? hm.MemUsed * 100.0 / hm.MemTotal : 0, $"{hm.MemUsed / 1073741824.0:F1}/{hm.MemTotal / 1073741824.0:F0} GB");
-                        AddGauge("CPU", hm.Cpu, $"{hm.Cpu:F0}%");
-                    }
+                    long memT = r.GetProperty("memTotal").GetInt64();
+                    AddLine($"RAM {memT / 1073741824.0:F0} GB (tổng)", 11, true);
+                    AddLine($"{r.GetProperty("osName").GetString()} {r.GetProperty("osVersion").GetString()}", 11, true);
+                    AddLine($"Máy: {r.GetProperty("hostname").GetString() ?? "—"}", 11, true);
                     break;
                 }
             case "Notifications":
@@ -520,28 +625,66 @@ public partial class IslandWindow : Window
                 }
             case "Clipboard":
                 {
-                    int shown = 0;
+                    var items = new List<string>();
                     using (var doc = JsonDocument.Parse(CoreNative.Call("clipboard.list")))
                     {
                         foreach (var c in doc.RootElement.EnumerateArray())
                         {
                             string s = c.GetProperty("content").GetString() ?? "";
-                            AddLine(s.Length > 40 ? s[..40] + "…" : s, 12, false);
-                            if (++shown >= 4) break;
+                            if (!string.IsNullOrEmpty(s)) items.Add(s);
+                            if (items.Count >= 6) break;
                         }
                     }
-                    if (shown == 0) AddLine("Chưa có gì", 12, true);
+                    if (items.Count == 0) { AddLine("Chưa có gì", 12, true); break; }
+                    foreach (var s in items)
+                    {
+                        string text = s;
+                        var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var txt = new TextBlock
+                        {
+                            Text = text.Length > 60 ? text[..60] + "…" : text,
+                            Foreground = FgB,
+                            FontSize = 12,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Margin = new Thickness(6, 0, 6, 0),
+                        };
+                        var cp = new Button
+                        {
+                            Style = (Style)Resources["PillIconBtn"],
+                            Content = "\uE8C8", // Copy glyph
+                            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                            FontSize = 14,
+                            Width = 30,
+                            Height = 26,
+                            ToolTip = "Copy lại",
+                            Foreground = FgB,
+                            Cursor = Cursors.Hand,
+                        };
+                        Grid.SetColumn(cp, 1);
+                        cp.Click += (_, _) => CopyClip(text, cp);
+                        var card = new Border
+                        {
+                            Background = (Brush)Application.Current.Resources["CardBrush"],
+                            CornerRadius = new CornerRadius(6),
+                            Child = row,
+                        };
+                        row.Children.Add(txt);
+                        row.Children.Add(cp);
+                        SectionBody.Children.Add(card);
+                    }
                     break;
                 }
             case "Screen":
                 {
-                    var shots = ScreenToolsService.List(5);
-                    AddLine($"{shots.Count} ảnh · Screen Tools", 13, false);
-                    if (shots.Count > 0)
-                    {
-                        string nm = shots[0].Name;
-                        AddLine(nm.Length > 34 ? nm[..34] + "…" : nm, 11, true);
-                    }
+                    if (_measuring) { AddLine("Ảnh Screen Tools", 12, false); break; }
+                    var status = new TextBlock { Text = "Đang tải ảnh…", Foreground = MutedB, FontSize = 11, Margin = new Thickness(0, 2, 0, 2) };
+                    var wrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+                    SectionBody.Children.Add(status);
+                    SectionBody.Children.Add(wrap);
+                    _ = LoadShotsAsync(wrap, status, _renderEpoch);
                     break;
                 }
             case "Music":
@@ -549,7 +692,7 @@ public partial class IslandWindow : Window
                 break;
             case "Shelf":
                 {
-                    int cnt = 0;
+                    var entries = new List<(string name, string path, bool ok)>();
                     using (var doc = JsonDocument.Parse(CoreNative.Call("shelf.list")))
                     {
                         foreach (var it in doc.RootElement.EnumerateArray())
@@ -557,27 +700,49 @@ public partial class IslandWindow : Window
                             string nm = it.GetProperty("name").GetString() ?? "";
                             string pth = it.GetProperty("path").GetString() ?? "";
                             bool ok = it.GetProperty("exists").GetBoolean();
-                            var b = new Button
-                            {
-                                Content = (ok ? "\uE8A5 " : "\uE783 ") + (nm.Length > 30 ? nm[..30] + "…" : nm),
-                                FontFamily = new FontFamily("Segoe UI"),
-                                HorizontalAlignment = HorizontalAlignment.Stretch,
-                                HorizontalContentAlignment = HorizontalAlignment.Left,
-                                Margin = new Thickness(0, 2, 0, 2),
-                                Padding = new Thickness(6, 4, 6, 4),
-                                Background = (Brush)Application.Current.Resources["CardBrush"],
-                                Foreground = ok ? FgB : MutedB,
-                                BorderThickness = new Thickness(0),
-                                Cursor = Cursors.Hand,
-                                IsEnabled = ok,
-                            };
-                            string op = pth;
-                            b.Click += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(op) { UseShellExecute = true }); } catch { } };
-                            SectionBody.Children.Add(b);
-                            if (++cnt >= 5) break;
+                            entries.Add((nm, pth, ok));
+                            if (entries.Count >= 8) break;
                         }
                     }
-                    if (cnt == 0) AddLine("Kệ trống", 12, true);
+                    if (entries.Count == 0) { AddLine("Kệ trống", 12, true); break; }
+                    foreach (var (nm, pth, ok) in entries)
+                    {
+                        string op = pth;
+                        var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var nameBtn = new Button
+                        {
+                            Style = (Style)Resources["PillCardBtn"],
+                            Content = (ok ? "\uE8A5 " : "\uE783 ") + (nm.Length > 28 ? nm[..28] + "…" : nm),
+                            FontFamily = new FontFamily("Segoe UI"),
+                            HorizontalContentAlignment = HorizontalAlignment.Left,
+                            Foreground = ok ? FgB : MutedB,
+                            Cursor = ok ? Cursors.Hand : Cursors.Arrow,
+                            IsEnabled = ok,
+                            ToolTip = "Chọn ứng dụng để mở",
+                        };
+                        nameBtn.Click += (_, _) => OpenWithDialog(op);
+                        var quickBtn = new Button
+                        {
+                            Style = (Style)Resources["PillIconBtn"],
+                            Content = "\uE8A7", // OpenInNewWindow / ↗ glyph
+                            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                            FontSize = 13,
+                            Width = 28,
+                            Height = 26,
+                            Margin = new Thickness(4, 0, 0, 0),
+                            Foreground = ok ? FgB : MutedB,
+                            Cursor = ok ? Cursors.Hand : Cursors.Arrow,
+                            IsEnabled = ok,
+                            ToolTip = "Mở bằng app mặc định",
+                        };
+                        Grid.SetColumn(quickBtn, 1);
+                        quickBtn.Click += (_, _) => OpenShell(op);
+                        row.Children.Add(nameBtn);
+                        row.Children.Add(quickBtn);
+                        SectionBody.Children.Add(row);
+                    }
                     break;
                 }
             default:
@@ -606,13 +771,12 @@ public partial class IslandWindow : Window
         sp.Children.Add(top);
         sp.Children.Add(new ProgressBar
         {
+            Style = (Style)Resources["PillProgressBar"],
             Value = pct,
             Maximum = 100,
             Height = 6,
             Margin = new Thickness(0, 3, 0, 0),
-            Background = (Brush)Application.Current.Resources["BorderBrush"],
             Foreground = AccentB,
-            BorderThickness = new Thickness(0),
         });
         SectionBody.Children.Add(sp);
     }
@@ -647,10 +811,12 @@ public partial class IslandWindow : Window
     {
         string title = "", artist = "", status = "";
         bool playing = false;
+        bool internalSrc = false;
         if (!string.IsNullOrEmpty(MusicPlayer.CurrentName))
         {
             title = MusicPlayer.CurrentName;
             playing = MusicPlayer.IsPlaying;
+            internalSrc = true;
             status = playing ? "NEXORA · đang phát" : "NEXORA · tạm dừng";
         }
         else
@@ -703,17 +869,108 @@ public partial class IslandWindow : Window
             SectionBody.Children.Add(row);
         }
 
-        var btn = new Button
+        if (internalSrc)
         {
-            Content = playing ? "\uE769" : "\uE768",
-            FontFamily = new FontFamily("Segoe MDL2 Assets"),
-            Width = 34, Height = 34, Margin = new Thickness(0, 8, 0, 0),
-            HorizontalAlignment = IsVertical ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+            var btn = new Button
+            {
+                Style = (Style)Resources["PillIconBtn"],
+                Content = playing ? "\uE769" : "\uE768",
+                FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                Width = 34, Height = 34, Margin = new Thickness(0, 8, 0, 0),
+                HorizontalAlignment = IsVertical ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+                Foreground = FgB, Cursor = Cursors.Hand,
+            };
+            btn.Click += (_, _) => { MusicPlayer.Toggle(); RenderSection(); Animate(ExpSize.w, ExpandedLength()); };
+            SectionBody.Children.Add(btn);
+        }
+        else
+        {
+            AddLine("Nguồn ngoài", 10, true);
+        }
+    }
+
+    /// Copy a clipboard entry back to the OS clipboard and flash a check on the button.
+    private void CopyClip(string text, Button b)
+    {
+        object orig = b.Content;
+        try { System.Windows.Clipboard.SetDataObject(text, true); b.Content = "\uE73E"; } // ✓ check
+        catch { b.Content = "\uEA39"; } // error glyph
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
+        t.Tick += (_, _) => { t.Stop(); b.Content = orig; };
+        t.Start();
+    }
+
+    /// Enumerate + decode thumbnails off the UI thread so the pill opens instantly, then pop cells in.
+    /// Aborts (without touching the tree) if a newer RenderSection has superseded this load.
+    private async Task LoadShotsAsync(WrapPanel wrap, TextBlock status, int epoch)
+    {
+        var shots = await Task.Run(() => ScreenToolsService.List(9));
+        if (epoch != _renderEpoch) return;
+        if (shots.Count == 0) { status.Text = "Chưa có ảnh"; return; }
+        status.Text = $"{shots.Count} ảnh";
+        foreach (var s in shots)
+        {
+            var img = await Task.Run(() => ScreenToolsService.Thumb(s.Path, 240));
+            if (epoch != _renderEpoch) return; // section changed → stop
+            if (img is null) continue;
+            wrap.Children.Add(BuildShotCell(img, s.Path, s.Name));
+        }
+        if (wrap.Children.Count == 0 && epoch == _renderEpoch) status.Text = "Không đọc được ảnh";
+    }
+
+    private Border BuildShotCell(ImageSource src, string path, string name)
+    {
+        var pic = new Image { Source = src, Width = 118, Height = 86, Stretch = Stretch.UniformToFill };
+        var cell = new Border
+        {
+            Width = 118,
+            Height = 86,
+            Margin = new Thickness(0, 0, 6, 6),
+            CornerRadius = new CornerRadius(7),
             Background = (Brush)Application.Current.Resources["CardBrush"],
-            Foreground = FgB, BorderThickness = new Thickness(0), Cursor = Cursors.Hand,
+            Clip = new RectangleGeometry(new Rect(0, 0, 118, 86), 7, 7),
+            Cursor = Cursors.Hand,
+            ToolTip = name,
+            Child = pic,
         };
-        btn.Click += (_, _) => { MusicPlayer.Toggle(); RenderSection(); Animate(ExpSize.w, ExpandedLength()); };
-        SectionBody.Children.Add(btn);
+        cell.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; OpenShell(path); };
+        return cell;
+    }
+
+    /// Open a file with its Windows default handler (Photos, Word, …).
+    private static void OpenShell(string path)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch { }
+    }
+
+    /// Show the Windows "Open with / Pick an app" chooser (same as Explorer). Uses the Shell.Application
+    /// "openas" verb — the classic `rundll32 shell32.dll,OpenAs_RunDLL` is a silent no-op on Windows 11.
+    /// Runs on the UI (STA) thread; falls back to the default handler if anything fails.
+    private static void OpenWithDialog(string path)
+    {
+        if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)) { OpenShell(path); return; }
+        try
+        {
+            Type? t = Type.GetTypeFromProgID("Shell.Application");
+            if (t is null) { OpenShell(path); return; }
+            object shellObj = Activator.CreateInstance(t)!;
+            try
+            {
+                dynamic shell = shellObj;
+                string? dir = System.IO.Path.GetDirectoryName(path);
+                string file = System.IO.Path.GetFileName(path);
+                dynamic folder = shell.Namespace(dir);
+                if (folder is not null)
+                {
+                    dynamic item = folder.ParseName(file);
+                    if (item is not null) { item.InvokeVerb("openas"); return; }
+                }
+                OpenShell(path); // couldn't resolve the item → at least open with default
+            }
+            finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(shellObj); }
+        }
+        catch { OpenShell(path); } // picker couldn't launch → still open with the default handler
     }
 
     private void AddLine(string text, double size, bool muted)

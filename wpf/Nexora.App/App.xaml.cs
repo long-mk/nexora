@@ -37,15 +37,12 @@ public partial class App : Application
 
         Theme.Apply();
         Autostart.ApplyFromSettings();
-        ClipboardMonitor.Start();
-        MusicMonitor.Start();
-        ProdScheduler.Start();
-        NotifyWatcher.ApplyFromSettings();
+        // Start only the background services whose feature-module is enabled (disabled ones idle → less RAM/CPU).
+        ModuleManager.StartEnabledServices();
 
         Island = new IslandWindow();
         Island.Show();
         SetupTray();
-        ReminderScheduler.Start();
 
         if (!Settings.Bool("first_run_done", false))
         {

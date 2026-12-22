@@ -12,10 +12,19 @@ public static class ReminderScheduler
 
     public static void Start()
     {
+        if (_timer is not null) return;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
         Tick();
+    }
+
+    /// Stop the 20s due-check (productivity module disabled).
+    public static void Stop()
+    {
+        if (_timer is null) return;
+        _timer.Stop();
+        _timer = null;
     }
 
     private static void Tick()

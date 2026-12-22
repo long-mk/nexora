@@ -25,10 +25,19 @@ public static class ClipboardMonitor
 
     public static void Start()
     {
+        if (_timer is not null) return; // already running
         Directory.CreateDirectory(ImageDir);
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
         _timer.Tick += (_, _) => Poll();
         _timer.Start();
+    }
+
+    /// Stop polling and release the timer to free resources (called when the clipboard module is disabled).
+    public static void Stop()
+    {
+        if (_timer is null) return;
+        _timer.Stop();
+        _timer = null;
     }
 
     private static void Poll()

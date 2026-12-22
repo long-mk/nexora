@@ -6,7 +6,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace Nexora.App;
@@ -24,7 +26,48 @@ public partial class DashboardWindow : Window
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
         ReminderDate.SelectedDate = DateTime.Today;
         PreviewKeyDown += Dash_PreviewKeyDown;
-        Loaded += (_, _) => Show("overview");
+        Loaded += (_, _) => { ApplyModuleVisibility(); Show("overview"); };
+        ModuleManager.Changed += () => Dispatcher.Invoke(ApplyModuleVisibility);
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
+    /// Dark immersive title bar so the caption matches the theme instead of the OS accent (was red).
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        try
+        {
+            var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            int dark = 1;
+            DwmSetWindowAttribute(h, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+        }
+        catch { /* older Windows / non-composited: ignore */ }
+    }
+
+    // Dashboard nav/page id → feature-module that gates it (infrastructure pages are always visible).
+    private static readonly Dictionary<string, string> PageModule = new()
+    {
+        ["system"] = "system", ["hardware"] = "hardware-hud", ["notif"] = "notifications",
+        ["prod"] = "productivity", ["reminders"] = "productivity", ["clip"] = "clipboard",
+        ["screen"] = "screen-tools", ["music"] = "music", ["shelf"] = "file-shelf",
+    };
+
+    /// Hide nav buttons for disabled modules; if the current page is hidden, jump to Overview.
+    private void ApplyModuleVisibility()
+    {
+        void Set(Button b, string page)
+        {
+            bool vis = !PageModule.TryGetValue(page, out var id) || ModuleManager.IsEnabled(id);
+            b.Visibility = vis ? Visibility.Visible : Visibility.Collapsed;
+        }
+        Set(NavSystem, "system"); Set(NavHardware, "hardware"); Set(NavNotif, "notif");
+        Set(NavProd, "prod"); Set(NavReminders, "reminders"); Set(NavClip, "clip");
+        Set(NavScreen, "screen"); Set(NavMusic, "music"); Set(NavShelf, "shelf");
+
+        if (PageModule.TryGetValue(_page, out var curId) && !ModuleManager.IsEnabled(curId))
+            Show("overview");
     }
 
     private void Nav_Click(object sender, RoutedEventArgs e) => Show((string)((Button)sender).Tag);
@@ -61,15 +104,84 @@ public partial class DashboardWindow : Window
             case "shelf": LoadShelf(); break;
             case "settings": LoadSettings(); break;
         }
+        SetPageMeta(page);
+        AnimatePageIn(page);
     }
 
     private static Visibility On(string cur, string page) => cur == page ? Visibility.Visible : Visibility.Collapsed;
 
+    private static readonly Dictionary<string, (string title, string sub)> PageMeta = new()
+    {
+        ["overview"] = ("Overview", "Tổng quan hệ thống & các module đang bật"),
+        ["system"] = ("System", "Hiệu năng CPU / RAM / pin thời gian thực"),
+        ["hardware"] = ("Hardware", "Thông tin linh kiện & ổ đĩa"),
+        ["notif"] = ("Notifications", "Trung tâm thông báo"),
+        ["prod"] = ("Productivity", "Công việc, ghi chú, hẹn giờ & Pomodoro"),
+        ["reminders"] = ("Reminders", "Nhắc nhở định kỳ"),
+        ["clip"] = ("Clipboard", "Lịch sử clipboard"),
+        ["screen"] = ("Screen Tools", "Ảnh chụp màn hình"),
+        ["music"] = ("Music", "Trình phát & phương tiện đang chạy"),
+        ["shelf"] = ("File Shelf", "Kệ file nhanh"),
+        ["settings"] = ("Settings", "Giao diện, module, dữ liệu & phím tắt"),
+    };
+
+    private void SetPageMeta(string page)
+    {
+        if (PageMeta.TryGetValue(page, out var m)) { PageTitle.Text = m.title; PageSubtitle.Text = m.sub; }
+    }
+
+    /// Fade + slide the newly-shown page in (nusa-style transition).
+    private void AnimatePageIn(string page)
+    {
+        UIElement? v = page switch
+        {
+            "overview" => PageOverview, "system" => PageSystem, "hardware" => PageHardware,
+            "notif" => PageNotif, "prod" => PageProd, "reminders" => PageReminders,
+            "clip" => PageClip, "screen" => PageScreen, "music" => PageMusic,
+            "shelf" => PageShelf, "settings" => PageSettings, _ => null,
+        };
+        if (v is FrameworkElement fe)
+        {
+            var tt = new TranslateTransform(0, 14);
+            fe.RenderTransform = tt;
+            fe.BeginAnimation(UIElement.OpacityProperty, null);
+            fe.Opacity = 0;
+            fe.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }
+    }
+
+    private bool _sidebarCollapsed;
+    private void ToggleSidebar_Click(object sender, RoutedEventArgs e)
+    {
+        _sidebarCollapsed = !_sidebarCollapsed;
+        double target = _sidebarCollapsed ? 68 : 236;
+        SidebarBorder.BeginAnimation(FrameworkElement.WidthProperty,
+            new DoubleAnimation(target, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } });
+        foreach (var b in new[] { NavOverview, NavSystem, NavHardware, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
+        {
+            if (b.Content is StackPanel sp && sp.Children.Count > 1 && sp.Children[1] is UIElement lbl)
+                lbl.Visibility = _sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            b.HorizontalContentAlignment = _sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            b.Padding = _sidebarCollapsed ? new Thickness(0, 10, 0, 10) : new Thickness(12, 10, 12, 10);
+        }
+        BrandGroup.Visibility = _sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        CollapseBtn.HorizontalAlignment = _sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+        CollapseBtn.Content = _sidebarCollapsed ? "\uE701" : "\uE700";
+        CollapseBtn.ToolTip = _sidebarCollapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên";
+    }
+
     private void HighlightNav(string page)
     {
         var sel = (Brush)Application.Current.Resources["NavSelBrush"];
+        var fg = (Brush)Application.Current.Resources["FgBrush"];
+        var muted = (Brush)Application.Current.Resources["MutedBrush"];
         foreach (var b in new[] { NavOverview, NavSystem, NavHardware, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
-            b.Background = (string)b.Tag == page ? sel : Brushes.Transparent;
+        {
+            bool on = (string)b.Tag == page;
+            b.Background = on ? sel : Brushes.Transparent;
+            b.Foreground = on ? fg : muted;
+        }
     }
 
     private static JsonElement J(string op, string? arg = null)
@@ -80,29 +192,36 @@ public partial class DashboardWindow : Window
 
     private static Border Card(string title, string value)
     {
-        var sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), Foreground = Muted, FontSize = 11, FontWeight = FontWeights.SemiBold });
-        sp.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
-        var stack = new StackPanel();
-        stack.Children.Add(new Border
-        {
-            Height = 3,
-            Width = 34,
-            CornerRadius = new CornerRadius(2),
-            Background = (Brush)Application.Current.Resources["AccentBrush"],
-            Margin = new Thickness(0, 0, 0, 12),
-        });
-        stack.Children.Add(sp);
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        content.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), Foreground = Muted, FontSize = 11, FontWeight = FontWeights.SemiBold });
+        content.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+
+        var bar = new Border { Width = 4, CornerRadius = new CornerRadius(2), Background = accent, VerticalAlignment = VerticalAlignment.Stretch, Margin = new Thickness(0, 2, 12, 2) };
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(bar, 0); row.Children.Add(bar);
+        Grid.SetColumn(content, 1); row.Children.Add(content);
+
+        var sheenBg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        sheenBg.GradientStops.Add(new GradientStop(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF), 0));
+        sheenBg.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.55));
+        var sheen = new Border { CornerRadius = new CornerRadius(14), Background = sheenBg };
+        var inner = new Grid();
+        inner.Children.Add(sheen);
+        inner.Children.Add(row);
+
         return new Border
         {
             Background = CardBg,
             BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(14),
             Padding = new Thickness(16),
             Margin = new Thickness(0, 0, 12, 12),
-            MinWidth = 190,
-            Child = stack,
+            MinWidth = 200,
+            Child = inner,
         };
     }
 
@@ -114,7 +233,7 @@ public partial class DashboardWindow : Window
 
     private void LoadOverview()
     {
-        OverviewInfo.Text = $"Core {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · DB {App.DbPath}";
+        OverviewInfo.Text = "";
         OverviewCards.Children.Clear();
         if (CoreNative.TryGetMetrics(out var m))
         {
@@ -148,14 +267,13 @@ public partial class DashboardWindow : Window
         var h = J("hardware.info");
         double freqGhz = h.GetProperty("cpuFreqMhz").GetInt64() / 1000.0;
         long memT = h.GetProperty("memTotal").GetInt64();
-        long memU = h.GetProperty("memUsed").GetInt64();
         HwCards.Children.Add(Card("CPU", h.GetProperty("cpuBrand").GetString() ?? "—"));
         HwCards.Children.Add(Card("Lõi", $"{h.GetProperty("physicalCores").GetInt32()} vật lý / {h.GetProperty("logicalCores").GetInt32()} logic"));
         HwCards.Children.Add(Card("Xung nhịp", freqGhz > 0 ? $"{freqGhz:F2} GHz" : "không đọc được"));
         HwCards.Children.Add(Card("Kiến trúc", h.GetProperty("cpuArch").GetString() ?? "—"));
         HwCards.Children.Add(Card("Hệ điều hành", $"{h.GetProperty("osName").GetString()} {h.GetProperty("osVersion").GetString()}"));
         HwCards.Children.Add(Card("Máy", h.GetProperty("hostname").GetString() ?? "—"));
-        HwCards.Children.Add(Card("RAM", $"{memU / 1073741824.0:F1} / {memT / 1073741824.0:F0} GB"));
+        HwCards.Children.Add(Card("RAM", $"{memT / 1073741824.0:F0} GB"));
 
         foreach (var d in h.GetProperty("disks").EnumerateArray())
         {
@@ -459,16 +577,13 @@ public partial class DashboardWindow : Window
     private void ClearClipboard(object sender, RoutedEventArgs e) { CoreNative.Call("clipboard.clear"); LoadClip(); }
 
     private readonly List<string> _shotPaths = new();
+    private int _screenEpoch;
 
-    private void LoadScreen()
+    private async void LoadScreen()
     {
+        int epoch = ++_screenEpoch;
         ShotGrid.Children.Clear();
         _shotPaths.Clear();
-        var shots = ScreenToolsService.List();
-        foreach (var s in shots) _shotPaths.Add(s.Path);
-
-        ShotDirInfo.Text = $"Thư mục: {ScreenToolsService.ScreenshotsDir()}   ·   {shots.Count} ảnh\n" +
-                           "Click: xem (thu phóng bằng cuộn) · Chuột phải: xoá vào Thùng rác";
 
         if (ShotRetention.Items.Count == 0)
             foreach (var label in new[] { "Không", "7", "30", "90" }) ShotRetention.Items.Add(label);
@@ -477,18 +592,27 @@ public partial class DashboardWindow : Window
         ShotRetention.SelectedIndex = days switch { 7 => 1, 30 => 2, 90 => 3, _ => 0 };
         _loadingSettings = false;
 
+        // Enumerate + decode thumbnails off the UI thread so the page never freezes. Cap the grid for speed.
+        var shots = await Task.Run(() => ScreenToolsService.List(120));
+        if (epoch != _screenEpoch) return;
+        foreach (var s in shots) _shotPaths.Add(s.Path);
+        ShotDirInfo.Text = $"{shots.Count} ảnh  ·  {ScreenToolsService.ScreenshotsDir()}";
+
         for (int i = 0; i < shots.Count; i++)
         {
             var s = shots[i];
             int idx = i;
+            var th = await Task.Run(() => ScreenToolsService.Thumb(s.Path, 220));
+            if (epoch != _screenEpoch) return; // navigated away → stop
             var img = new Image { Width = 170, Height = 100, Stretch = Stretch.UniformToFill };
-            var th = ScreenToolsService.Thumb(s.Path, 220);
             if (th != null) img.Source = th;
             var cell = new Border
             {
                 Background = CardBg,
+                BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+                BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 10, 10),
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(4),
                 Width = 178,
                 Cursor = System.Windows.Input.Cursors.Hand,
@@ -502,17 +626,26 @@ public partial class DashboardWindow : Window
                 }
             };
             cell.MouseLeftButtonUp += (_, _) => OpenViewer(idx);
+            string pth = s.Path;
             var cm = new ContextMenu();
             var openItem = new MenuItem { Header = "Mở xem" };
             openItem.Click += (_, _) => OpenViewer(idx);
-            var delItem = new MenuItem { Header = "Xoá (Thùng rác)" };
-            string pth = s.Path;
-            delItem.Click += (_, _) => { if (ScreenToolsService.Recycle(pth)) LoadScreen(); };
-            cm.Items.Add(openItem);
-            cm.Items.Add(delItem);
+            var delItem = new MenuItem { Header = "Xoá vào Thùng rác" };
+            delItem.Click += (_, _) => _ = DeleteShot(cell, pth);
+            cm.Items.Add(openItem); cm.Items.Add(delItem);
             cell.ContextMenu = cm;
             ShotGrid.Children.Add(cell);
         }
+    }
+
+    /// Move a screenshot to the Recycle Bin off the UI thread (SHFileOperation is blocking), then refresh.
+    private async Task DeleteShot(Border cell, string path)
+    {
+        cell.Opacity = 0.35;
+        cell.IsEnabled = false;
+        bool ok = await Task.Run(() => ScreenToolsService.Recycle(path));
+        if (ok) LoadScreen();
+        else { cell.Opacity = 1.0; cell.IsEnabled = true; }
     }
 
     private void OpenViewer(int idx) => new ShotViewerWindow(new List<string>(_shotPaths), idx, LoadScreen).Show();
@@ -664,7 +797,7 @@ public partial class DashboardWindow : Window
             string rpath = path;
             reveal.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{rpath}\""); } catch { } };
             ops.Children.Add(reveal);
-            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
+            var del = new Button { Content = "Xoá khỏi kệ", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Chỉ bỏ khỏi kệ — KHÔNG xoá file gốc" };
             del.Click += (_, _) => { CoreNative.Call("shelf.delete", $"{{\"id\":{id}}}"); LoadShelf(); };
             ops.Children.Add(del);
             Grid.SetColumn(ops, 1);
@@ -808,6 +941,7 @@ public partial class DashboardWindow : Window
     private void LoadSettings()
     {
         _loadingSettings = true;
+        ModuleManager.Reload();
         AutostartChk.IsChecked = Autostart.IsEnabled();
         NotifCaptureChk.IsChecked = Settings.Bool("notif_capture", false);
         int vol = VolumeService.GetVolume();
@@ -865,7 +999,7 @@ public partial class DashboardWindow : Window
                 Foreground = Fg,
                 IsChecked = en,
             };
-            chk.Click += (_, _) => CoreNative.Call("modules.set", JsonSerializer.Serialize(new { id, enabled = chk.IsChecked == true }));
+            chk.Click += (_, _) => { if (_loadingSettings) return; ModuleManager.SetEnabled(id, chk.IsChecked == true); };
             row.Child = chk;
             ModuleList.Items.Add(row);
         }

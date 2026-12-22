@@ -68,14 +68,14 @@ const MODULES: &[(&str, &str, i32, bool)] = &[
     ("core", "Core", 1, true),
     ("settings", "Settings", 1, true),
     ("system", "System", 2, true),
-    ("quick-settings", "Quick Settings", 2, true),
-    ("music", "Music", 3, false),
-    ("notifications", "Notifications", 4, true),
-    ("hardware-hud", "Hardware HUD", 4, true),
+    ("quick-settings", "Quick Settings", 2, false),
+    ("music", "Music", 3, true),
+    ("notifications", "Notifications", 4, false),
+    ("hardware-hud", "Hardware HUD", 4, false),
     ("clipboard", "Clipboard", 5, false),
     ("file-shelf", "File Shelf", 5, true),
-    ("productivity", "Productivity", 6, true),
-    ("screen-tools", "Screen Tools", 6, true),
+    ("productivity", "Productivity", 6, false),
+    ("screen-tools", "Screen Tools", 6, false),
 ];
 
 fn seed_modules(conn: &Connection) {

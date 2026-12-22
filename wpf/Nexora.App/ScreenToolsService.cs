@@ -43,7 +43,8 @@ public static class ScreenToolsService
 
     private static bool IsImage(string path) => Array.IndexOf(ImageExt, Path.GetExtension(path).ToLowerInvariant()) >= 0;
 
-    /// List images newest-first, capped at limit. Reads dimensions from the image header (no full decode).
+    /// List images newest-first, capped at limit. Does NOT decode each file (fast even with many shots);
+    /// dimensions are intentionally not read since no consumer uses them.
     public static List<ShotInfo> List(int limit = 300)
     {
         var dir = ScreenshotsDir();
@@ -57,14 +58,7 @@ public static class ScreenToolsService
                 long mt;
                 try { mt = new DateTimeOffset(File.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds(); }
                 catch { continue; }
-                int w = 0, h = 0;
-                try
-                {
-                    var f = BitmapFrame.Create(new Uri(path), BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-                    w = f.PixelWidth; h = f.PixelHeight;
-                }
-                catch { /* dimensions unavailable; still list the file */ }
-                outList.Add(new ShotInfo(path, Path.GetFileName(path), mt, w, h));
+                outList.Add(new ShotInfo(path, Path.GetFileName(path), mt, 0, 0));
             }
         }
         catch { /* unreadable folder */ }
@@ -73,8 +67,25 @@ public static class ScreenToolsService
         return outList;
     }
 
+    // Decoded-thumbnail cache keyed by "path|width" so re-renders (section switch, expand) don't re-decode.
+    // Thumb() may be called from background threads (async pill load) → guard with a lock.
+    private static readonly Dictionary<string, BitmapImage> _thumbCache = new();
+    private static readonly object _thumbLock = new();
+    private const int ThumbCacheCap = 48;
+
+    /// Release decoded thumbnails (called on memory trim, e.g. after the Dashboard closes).
+    public static void ClearThumbCache()
+    {
+        lock (_thumbLock) { _thumbCache.Clear(); }
+    }
+
     public static BitmapImage Thumb(string path, int decodeWidth = 220)
     {
+        string key = path + "|" + decodeWidth;
+        lock (_thumbLock)
+        {
+            if (_thumbCache.TryGetValue(key, out var hit)) return hit;
+        }
         try
         {
             var bi = new BitmapImage();
@@ -85,6 +96,11 @@ public static class ScreenToolsService
             bi.UriSource = new Uri(path);
             bi.EndInit();
             bi.Freeze();
+            lock (_thumbLock)
+            {
+                if (_thumbCache.Count >= ThumbCacheCap) _thumbCache.Clear();
+                _thumbCache[key] = bi;
+            }
             return bi;
         }
         catch { return null!; }

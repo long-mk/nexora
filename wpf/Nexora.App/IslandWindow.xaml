@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="NEXORA"
-        Width="460" Height="600"
+        Width="470" Height="720"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -10,6 +10,153 @@
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         WindowStartupLocation="Manual">
+
+    <Window.Resources>
+        <!-- Modern, thin pill scrollbar: no arrow buttons, rounded translucent thumb that turns accent on hover. -->
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Stylus.IsFlicksEnabled" Value="False"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="MinWidth" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ScrollBar}">
+                        <Grid Background="Transparent" SnapsToDevicePixels="True">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Opacity="0" Focusable="False" IsTabStop="False"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Opacity="0" Focusable="False" IsTabStop="False"/>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="{x:Type Thumb}">
+                                                <Border x:Name="tb" CornerRadius="4" Margin="3,2"
+                                                        Background="{DynamicResource MutedBrush}" Opacity="0.4"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="tb" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                                        <Setter TargetName="tb" Property="Opacity" Value="0.95"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Compact nav arrow button: fixed square hit area, centered glyph, subtle hover → accent. -->
+        <Style x:Key="PillNavBtn" TargetType="Button">
+            <Setter Property="Width" Value="22"/>
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#22FFFFFF"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#33FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Flat rounded card button (stretch) for list rows / shelf items. -->
+        <Style x:Key="PillCardBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}"
+                                BorderBrush="Transparent" BorderThickness="1" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#26FFFFFF"/>
+                                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#33FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="b" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Square icon button (copy / play / quick-open) -->
+        <Style x:Key="PillIconBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="8" BorderBrush="Transparent" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#26FFFFFF"/>
+                                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#33FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="b" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Rounded progress bar (gauge) -->
+        <Style x:Key="PillProgressBar" TargetType="ProgressBar">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="4" ClipToBounds="True" SnapsToDevicePixels="True">
+                            <Border x:Name="PART_Indicator" CornerRadius="4" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
     <!-- Null background → empty areas are click-through; only the pill captures input. -->
     <Grid Background="{x:Null}">
@@ -22,12 +169,12 @@
                 MouseLeftButtonUp="Pill_Click"
                 MouseLeftButtonDown="Pill_MouseDown" MouseMove="Pill_MouseMove"
                 MouseRightButtonUp="Pill_RightClick"
-                MouseWheel="Pill_Wheel"
+                PreviewMouseWheel="Pill_PreviewWheel"
                 MouseEnter="Pill_Enter" MouseLeave="Pill_Leave"
                 AllowDrop="True" DragOver="Pill_DragOver" Drop="Pill_Drop"
                 Cursor="Hand">
             <Border.Effect>
-                <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.5" Color="#000000"/>
+                <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.42" Color="#000000"/>
             </Border.Effect>
 
             <Grid>
@@ -42,23 +189,36 @@
                 <!-- Header: dot + clock (+ nav when expanded) -->
                 <Grid Grid.Row="0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse x:Name="Dot" Width="9" Height="9" Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0"/>
+                        <Ellipse x:Name="Dot" Width="9" Height="9" VerticalAlignment="Center" Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0"/>
                         <TextBlock x:Name="ClockText" Foreground="{DynamicResource FgBrush}" FontSize="14" FontWeight="SemiBold"
                                    VerticalAlignment="Center" Text="--:--"/>
                         <TextBlock x:Name="PeekLabel" Foreground="{DynamicResource MutedBrush}" FontSize="11" VerticalAlignment="Center"
                                    Margin="10,0,0,0" Visibility="Collapsed"/>
                     </StackPanel>
-                    <StackPanel x:Name="Nav" Orientation="Horizontal" HorizontalAlignment="Right"
-                                VerticalAlignment="Center" Visibility="Collapsed">
-                        <TextBlock x:Name="ArrowL" Text="‹" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="0,0,8,0"/>
-                        <TextBlock x:Name="SectionGlyph" Text="&#xE823;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                        <TextBlock x:Name="SectionName" Text="Clock" Foreground="{DynamicResource FgBrush}" FontSize="12" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="ArrowR" Text="›" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="8,0,0,0"/>
-                    </StackPanel>
+                    <Grid x:Name="Nav" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"
+                          ToolTip="Lăn chuột trên tiêu đề để đổi ngăn">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="132"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="ArrowL" Grid.Column="0" Content="&#8249;" Style="{StaticResource PillNavBtn}" Click="ArrowL_Click"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" ClipToBounds="True">
+                            <Border Background="{DynamicResource NavSelBrush}" CornerRadius="7" Padding="6,3" Margin="0,0,6,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="SectionGlyph" Text="&#xE823;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+                            </Border>
+                            <TextBlock x:Name="SectionName" Text="Clock" Foreground="{DynamicResource FgBrush}" FontSize="12" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="96"/>
+                        </StackPanel>
+                        <Button x:Name="ArrowR" Grid.Column="2" Content="&#8250;" Style="{StaticResource PillNavBtn}" Click="ArrowR_Click"/>
+                    </Grid>
                 </Grid>
 
-                <!-- Section body (expanded only) -->
-                <StackPanel x:Name="SectionBody" Grid.Row="1" Visibility="Collapsed" Margin="0,12,0,0"/>
+                <!-- Section body (expanded only): scrolls when content overflows. Wheel only scrolls; ‹ › navigate. -->
+                <ScrollViewer x:Name="BodyScroll" Grid.Row="1" Visibility="Collapsed" Margin="0,12,0,0"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,2,0">
+                    <StackPanel x:Name="SectionBody"/>
+                </ScrollViewer>
                 </Grid>
             </Grid>
         </Border>
