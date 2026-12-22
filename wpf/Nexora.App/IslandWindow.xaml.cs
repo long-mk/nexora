@@ -28,7 +28,7 @@ public partial class IslandWindow : Window
     // Sizes per orientation (logical px).
     private (double w, double h) MiniSize => IsVertical ? (64, 100) : (112, 40);
     private (double w, double h) PeekSize => IsVertical ? (70, 132) : (178, 56);
-    private (double w, double h) ExpSize => IsVertical ? (230, 430) : (340, 300);
+    private (double w, double h) ExpSize => IsVertical ? (250, 430) : (340, 300);
     private bool IsVertical => _edge is Edge.Left or Edge.Right;
 
     public IslandWindow()
@@ -383,8 +383,8 @@ public partial class IslandWindow : Window
             Animate(w, h);
             Nav.Visibility = Visibility.Collapsed;
             SectionBody.Visibility = Visibility.Collapsed;
-            PeekLabel.Visibility = _peek ? Visibility.Visible : Visibility.Collapsed;
-            PeekLabel.Text = _peek && CoreNative.AbiVersion() > 0 ? "NEXORA" : "";
+            PeekLabel.Visibility = _peek && !IsVertical ? Visibility.Visible : Visibility.Collapsed;
+            PeekLabel.Text = _peek && !IsVertical && CoreNative.AbiVersion() > 0 ? "NEXORA" : "";
             UpdateHeader();
             ShowAmbient(false);
         }
@@ -746,6 +746,7 @@ public partial class IslandWindow : Window
     {
         var wa = SystemParameters.WorkArea;
         _cachedLen = 0; // orientation/width changed → recompute longest-section length
+        ArrowL.Visibility = ArrowR.Visibility = IsVertical ? Visibility.Collapsed : Visibility.Visible;
         Inner.Margin = IsVertical ? new Thickness(9, 12, 9, 12) : new Thickness(14, 10, 14, 10);
         ClockText.FontSize = IsVertical ? 13 : 14;
         double AlignH() => _align switch { Align.Start => wa.X, Align.End => wa.Right - Width, _ => wa.X + (wa.Width - Width) / 2 };

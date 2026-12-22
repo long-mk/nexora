@@ -50,10 +50,10 @@
                     </StackPanel>
                     <StackPanel x:Name="Nav" Orientation="Horizontal" HorizontalAlignment="Right"
                                 VerticalAlignment="Center" Visibility="Collapsed">
-                        <TextBlock Text="‹" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="ArrowL" Text="‹" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="0,0,8,0"/>
                         <TextBlock x:Name="SectionGlyph" Text="&#xE823;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,5,0"/>
                         <TextBlock x:Name="SectionName" Text="Clock" Foreground="{DynamicResource FgBrush}" FontSize="12" FontWeight="SemiBold"/>
-                        <TextBlock Text="›" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="8,0,0,0"/>
+                        <TextBlock x:Name="ArrowR" Text="›" Foreground="{DynamicResource MutedBrush}" FontSize="16" Margin="8,0,0,0"/>
                     </StackPanel>
                 </Grid>
 
