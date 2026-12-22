@@ -20,6 +20,7 @@
                 Background="{DynamicResource PillBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                 MouseLeftButtonUp="Pill_Click"
+                MouseLeftButtonDown="Pill_MouseDown" MouseMove="Pill_MouseMove"
                 MouseRightButtonUp="Pill_RightClick"
                 MouseWheel="Pill_Wheel"
                 MouseEnter="Pill_Enter" MouseLeave="Pill_Leave"
@@ -29,7 +30,10 @@
                 <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.5" Color="#000000"/>
             </Border.Effect>
 
-            <Grid Margin="14,10">
+            <Grid>
+                <!-- Ambient accent wash at the base, only when expanded; breathes via code. -->
+                <Border x:Name="Ambient" Visibility="Collapsed" CornerRadius="0,0,21,21"/>
+                <Grid x:Name="Inner" Margin="14,10">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -55,6 +59,7 @@
 
                 <!-- Section body (expanded only) -->
                 <StackPanel x:Name="SectionBody" Grid.Row="1" Visibility="Collapsed" Margin="0,12,0,0"/>
+                </Grid>
             </Grid>
         </Border>
     </Grid>

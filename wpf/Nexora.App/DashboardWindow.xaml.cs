@@ -81,16 +81,28 @@ public partial class DashboardWindow : Window
     private static Border Card(string title, string value)
     {
         var sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = title, Foreground = Muted, FontSize = 12 });
-        sp.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 20, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0) });
+        sp.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), Foreground = Muted, FontSize = 11, FontWeight = FontWeights.SemiBold });
+        sp.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+        var stack = new StackPanel();
+        stack.Children.Add(new Border
+        {
+            Height = 3,
+            Width = 34,
+            CornerRadius = new CornerRadius(2),
+            Background = (Brush)Application.Current.Resources["AccentBrush"],
+            Margin = new Thickness(0, 0, 0, 12),
+        });
+        stack.Children.Add(sp);
         return new Border
         {
             Background = CardBg,
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(14),
+            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(16),
             Margin = new Thickness(0, 0, 12, 12),
-            MinWidth = 180,
-            Child = sp,
+            MinWidth = 190,
+            Child = stack,
         };
     }
 
