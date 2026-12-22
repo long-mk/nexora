@@ -39,6 +39,7 @@ public partial class App : Application
         Autostart.ApplyFromSettings();
         ClipboardMonitor.Start();
         MusicMonitor.Start();
+        ProdScheduler.Start();
 
         Island = new IslandWindow();
         Island.Show();
@@ -53,7 +54,7 @@ public partial class App : Application
         }
 
         if (Environment.GetEnvironmentVariable("NEXORA_CAPTURE") == "1")
-            ScreenCapture.CapturePrimary();
+            ScreenToolsService.CaptureToFolder();
     }
 
     private void SetupTray()

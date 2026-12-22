@@ -69,7 +69,7 @@ public partial class IslandWindow : Window
         var list = new List<CommandItem>
         {
             new("Mở Dashboard", "cửa sổ quản lý", () => ShowDashboard()),
-            new("Chụp màn hình", "ảnh toàn màn hình", () => ScreenCapture.CapturePrimary()),
+            new("Chụp màn hình", "vào thư mục Screenshots", () => ScreenToolsService.CaptureToFolder()),
             new("Đổi chủ đề (tối/sáng)", "appearance", () =>
             {
                 Settings.Set("theme", Settings.Str("theme", "dark") == "dark" ? "light" : "dark");
@@ -102,6 +102,11 @@ public partial class IslandWindow : Window
         {
             if (d == "palette") TogglePalette();
             else ShowDashboard(d == "1" ? null : d);
+        }
+        if (Environment.GetEnvironmentVariable("NEXORA_MUSIC_PLAY") == "1")
+        {
+            MusicPlayer.Scan(MusicPlayer.DefaultDir);
+            if (MusicPlayer.Playlist.Count > 0) MusicPlayer.PlayIndex(0);
         }
     }
 
@@ -305,35 +310,33 @@ public partial class IslandWindow : Window
                 }
             case "Screen":
                 {
-                    int cnt = 0; string last = "";
-                    using (var doc = JsonDocument.Parse(CoreNative.Call("screenshots.list")))
+                    var shots = ScreenToolsService.List(5);
+                    AddLine($"{shots.Count} ảnh · Screen Tools", 13, false);
+                    if (shots.Count > 0)
                     {
-                        foreach (var s in doc.RootElement.EnumerateArray())
-                        {
-                            if (cnt == 0)
-                            {
-                                long at = s.GetProperty("createdAt").GetInt64();
-                                last = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime.ToString("dd/MM HH:mm");
-                            }
-                            cnt++;
-                        }
+                        string nm = shots[0].Name;
+                        AddLine(nm.Length > 34 ? nm[..34] + "…" : nm, 11, true);
                     }
-                    AddLine($"{cnt} ảnh chụp", 13, false);
-                    if (last.Length > 0) AddLine($"gần nhất: {last}", 11, true);
                     break;
                 }
             case "Music":
                 {
-                    var np = MusicMonitor.Current;
-                    if (np is null || string.IsNullOrEmpty(np.Title))
+                    if (!string.IsNullOrEmpty(MusicPlayer.CurrentName))
                     {
-                        AddLine("Không có gì đang phát", 12, false);
+                        string t = MusicPlayer.CurrentName;
+                        AddLine(t.Length > 34 ? t[..34] + "…" : t, 13, false);
+                        AddLine(MusicPlayer.IsPlaying ? "▶ NEXORA đang phát" : "⏸ NEXORA (tạm dừng)", 11, true);
                     }
                     else
                     {
-                        AddLine(np.Title.Length > 34 ? np.Title[..34] + "…" : np.Title, 13, false);
-                        AddLine(np.Artist.Length > 34 ? np.Artist[..34] + "…" : np.Artist, 12, true);
-                        AddLine($"{np.Status} · {np.Source}", 11, true);
+                        var np = MusicMonitor.Current;
+                        if (np is null || string.IsNullOrEmpty(np.Title)) AddLine("Không có gì đang phát", 12, false);
+                        else
+                        {
+                            AddLine(np.Title.Length > 34 ? np.Title[..34] + "…" : np.Title, 13, false);
+                            AddLine(np.Artist.Length > 34 ? np.Artist[..34] + "…" : np.Artist, 12, true);
+                            AddLine($"{np.Status} · {np.Source}", 11, true);
+                        }
                     }
                     break;
                 }

@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 
@@ -175,20 +176,26 @@ public partial class DashboardWindow : Window
         foreach (var r in J("reminders.list").EnumerateArray())
         {
             long id = r.GetProperty("id").GetInt64();
+            bool done = r.GetProperty("done").GetBoolean();
             long at = r.GetProperty("remindAt").GetInt64();
             var dt = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime;
             var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 6) };
             var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = r.GetProperty("body").GetString(), Foreground = Fg });
+            var chk = new CheckBox { IsChecked = done, VerticalAlignment = VerticalAlignment.Center };
+            chk.Click += (_, _) => { CoreNative.Call("reminders.complete", $"{{\"id\":{id}}}"); LoadReminders(); };
+            Grid.SetColumn(chk, 0);
+            g.Children.Add(chk);
+            var sp = new StackPanel { Margin = new Thickness(10, 0, 0, 0) };
+            sp.Children.Add(new TextBlock { Text = r.GetProperty("body").GetString(), Foreground = Fg, TextDecorations = done ? TextDecorations.Strikethrough : null });
             sp.Children.Add(new TextBlock { Text = dt.ToString("dd/MM/yyyy HH:mm"), Foreground = Muted, FontSize = 12 });
-            Grid.SetColumn(sp, 0);
+            Grid.SetColumn(sp, 1);
             g.Children.Add(sp);
             var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn") };
             del.Click += (_, _) => { CoreNative.Call("reminders.delete", $"{{\"id\":{id}}}"); LoadReminders(); };
-            Grid.SetColumn(del, 1);
+            Grid.SetColumn(del, 2);
             g.Children.Add(del);
             row.Child = g;
             ReminderList.Items.Add(row);
@@ -241,6 +248,7 @@ public partial class DashboardWindow : Window
     }
 
     private void MarkAllRead(object sender, RoutedEventArgs e) { CoreNative.Call("notifications.readAll"); LoadNotif(); }
+    private void ClearNotifs(object sender, RoutedEventArgs e) { CoreNative.Call("notifications.clear"); LoadNotif(); }
     private void AddTestNotif(object sender, RoutedEventArgs e)
     {
         CoreNative.Call("notifications.add", "{\"title\":\"Xin chào\",\"body\":\"Từ Dashboard\",\"source\":\"dashboard\"}");
@@ -249,6 +257,8 @@ public partial class DashboardWindow : Window
 
     private void LoadProd()
     {
+        WireProd();
+        UpdateProdDisplays();
         TaskList.Items.Clear();
         foreach (var t in J("tasks.list").EnumerateArray())
         {
@@ -268,18 +278,18 @@ public partial class DashboardWindow : Window
         foreach (var nt in J("notes.list").EnumerateArray())
         {
             long id = nt.GetProperty("id").GetInt64();
-            var row = new Border
-            {
-                Background = CardBg,
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10),
-                Margin = new Thickness(0, 0, 0, 6),
-            };
+            bool pinned = nt.GetProperty("pinned").GetBoolean();
+            var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 6) };
             var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = nt.GetProperty("body").GetString(), Foreground = Fg, TextWrapping = TextWrapping.Wrap });
-            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+            sp.Children.Add(new TextBlock { Text = (pinned ? "📌 " : "") + nt.GetProperty("body").GetString(), Foreground = Fg, TextWrapping = TextWrapping.Wrap });
+            var ops = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            var pin = new Button { Content = pinned ? "Bỏ ghim" : "Ghim", Style = (Style)FindResource("GhostBtn") };
+            pin.Click += (_, _) => { CoreNative.Call("notes.pin", $"{{\"id\":{id}}}"); LoadProd(); };
+            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
             del.Click += (_, _) => { CoreNative.Call("notes.delete", $"{{\"id\":{id}}}"); LoadProd(); };
-            sp.Children.Add(del);
+            ops.Children.Add(pin);
+            ops.Children.Add(del);
+            sp.Children.Add(ops);
             row.Child = sp;
             NoteList.Items.Add(row);
         }
@@ -302,6 +312,35 @@ public partial class DashboardWindow : Window
         NoteInput.Text = "";
         LoadProd();
     }
+
+    private bool _prodSubscribed;
+    private void WireProd()
+    {
+        if (_prodSubscribed) return;
+        _prodSubscribed = true;
+        ProdScheduler.Changed += UpdateProdDisplays;
+    }
+    private void UpdateProdDisplays()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            TimerDisplay.Text = ProdScheduler.Fmt(ProdScheduler.TimerRemainingSec);
+            PomoDisplay.Text = ProdScheduler.Fmt(ProdScheduler.PomoRemainingSec);
+            PomoPhase.Text = ProdScheduler.PomoRunning
+                ? (ProdScheduler.PomoOnBreak ? $"Đang nghỉ · hiệp {ProdScheduler.PomoCycles + 1}" : $"Đang làm · hiệp {ProdScheduler.PomoCycles + 1}")
+                : (ProdScheduler.PomoRemainingSec > 0 ? "Tạm dừng" : "Sẵn sàng");
+        });
+    }
+
+    private void TimerStartBtn(object sender, RoutedEventArgs e)
+    {
+        int min = int.TryParse(TimerMin.Text.Trim(), out var m) ? m : 0;
+        if (min > 0) ProdScheduler.TimerStart(min * 60);
+    }
+    private void TimerStopBtn(object sender, RoutedEventArgs e) => ProdScheduler.TimerStop();
+    private void PomoStartBtn(object sender, RoutedEventArgs e) => ProdScheduler.PomoStart();
+    private void PomoPauseBtn(object sender, RoutedEventArgs e) => ProdScheduler.PomoPause();
+    private void PomoResetBtn(object sender, RoutedEventArgs e) => ProdScheduler.PomoReset();
 
     private void LoadClip()
     {
@@ -354,71 +393,164 @@ public partial class DashboardWindow : Window
     private void RefreshClip(object sender, RoutedEventArgs e) => LoadClip();
     private void ClearClipboard(object sender, RoutedEventArgs e) { CoreNative.Call("clipboard.clear"); LoadClip(); }
 
+    private readonly List<string> _shotPaths = new();
+
     private void LoadScreen()
     {
-        ShotList.Items.Clear();
-        int n = 0;
-        foreach (var s in J("screenshots.list").EnumerateArray())
+        ShotGrid.Children.Clear();
+        _shotPaths.Clear();
+        var shots = ScreenToolsService.List();
+        foreach (var s in shots) _shotPaths.Add(s.Path);
+
+        ShotDirInfo.Text = $"Thư mục: {ScreenToolsService.ScreenshotsDir()}   ·   {shots.Count} ảnh\n" +
+                           "Click: xem (thu phóng bằng cuộn) · Chuột phải: xoá vào Thùng rác";
+
+        if (ShotRetention.Items.Count == 0)
+            foreach (var label in new[] { "Không", "7", "30", "90" }) ShotRetention.Items.Add(label);
+        int days = int.TryParse(Settings.Str("screenshots_retention_days", "0"), out var dd) ? dd : 0;
+        _loadingSettings = true;
+        ShotRetention.SelectedIndex = days switch { 7 => 1, 30 => 2, 90 => 3, _ => 0 };
+        _loadingSettings = false;
+
+        for (int i = 0; i < shots.Count; i++)
         {
-            long id = s.GetProperty("id").GetInt64();
-            string path = s.GetProperty("path").GetString() ?? "";
-            long at = s.GetProperty("createdAt").GetInt64();
-            var dt = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime;
-            var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 6) };
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var txt = new TextBlock { Text = $"{dt:dd/MM HH:mm:ss}  ·  {Path.GetFileName(path)}", Foreground = Fg, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(txt, 0);
-            g.Children.Add(txt);
-            var ops = new StackPanel { Orientation = Orientation.Horizontal };
-            ops.Children.Add(ClipBtn("Mở", () => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } }));
-            ops.Children.Add(ClipBtn("Xoá", () => { try { if (File.Exists(path)) File.Delete(path); } catch { } CoreNative.Call("screenshots.delete", $"{{\"id\":{id}}}"); LoadScreen(); }));
-            Grid.SetColumn(ops, 1);
-            g.Children.Add(ops);
-            row.Child = g;
-            ShotList.Items.Add(row);
-            n++;
+            var s = shots[i];
+            int idx = i;
+            var img = new Image { Width = 170, Height = 100, Stretch = Stretch.UniformToFill };
+            var th = ScreenToolsService.Thumb(s.Path, 220);
+            if (th != null) img.Source = th;
+            var cell = new Border
+            {
+                Background = CardBg,
+                Margin = new Thickness(0, 0, 10, 10),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(4),
+                Width = 178,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Child = new StackPanel
+                {
+                    Children =
+                    {
+                        img,
+                        new TextBlock { Text = s.Name, Foreground = Muted, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 4, 2, 0) },
+                    }
+                }
+            };
+            cell.MouseLeftButtonUp += (_, _) => OpenViewer(idx);
+            var cm = new ContextMenu();
+            var openItem = new MenuItem { Header = "Mở xem" };
+            openItem.Click += (_, _) => OpenViewer(idx);
+            var delItem = new MenuItem { Header = "Xoá (Thùng rác)" };
+            string pth = s.Path;
+            delItem.Click += (_, _) => { if (ScreenToolsService.Recycle(pth)) LoadScreen(); };
+            cm.Items.Add(openItem);
+            cm.Items.Add(delItem);
+            cell.ContextMenu = cm;
+            ShotGrid.Children.Add(cell);
         }
-        ShotHint.Text = n == 0 ? "Chưa có ảnh chụp. Bấm “Chụp màn hình”." : $"{n} ảnh · lưu tại {ScreenCapture.Dir}";
     }
 
-    private void CaptureScreen(object sender, RoutedEventArgs e) { ScreenCapture.CapturePrimary(); LoadScreen(); }
+    private void OpenViewer(int idx) => new ShotViewerWindow(new List<string>(_shotPaths), idx, LoadScreen).Show();
+
+    private void CaptureScreen(object sender, RoutedEventArgs e) { ScreenToolsService.CaptureToFolder(); LoadScreen(); }
     private void OpenShotFolder(object sender, RoutedEventArgs e)
     {
-        try { Directory.CreateDirectory(ScreenCapture.Dir); Process.Start(new ProcessStartInfo(ScreenCapture.Dir) { UseShellExecute = true }); } catch { }
+        try { string d = ScreenToolsService.ScreenshotsDir(); Directory.CreateDirectory(d); Process.Start(new ProcessStartInfo(d) { UseShellExecute = true }); } catch { }
     }
-    private void ClearShots(object sender, RoutedEventArgs e)
+    private void ShotRetention_Changed(object sender, SelectionChangedEventArgs e)
     {
-        foreach (var s in J("screenshots.list").EnumerateArray())
-        {
-            string p = s.GetProperty("path").GetString() ?? "";
-            try { if (File.Exists(p)) File.Delete(p); } catch { }
-        }
-        CoreNative.Call("screenshots.clear");
-        LoadScreen();
+        if (_loadingSettings) return;
+        int days = ShotRetention.SelectedIndex switch { 1 => 7, 2 => 30, 3 => 90, _ => 0 };
+        Settings.Set("screenshots_retention_days", days.ToString());
+        if (days > 0 && ScreenToolsService.Prune(days) > 0) LoadScreen();
     }
+
+    private bool _musicSubscribed;
+    private bool _seekDragging;
 
     private void LoadMusic()
     {
-        var np = MusicMonitor.Current;
-        if (np is null || string.IsNullOrEmpty(np.Title))
-        {
-            MusicStatus.Text = "Không có phương tiện đang phát";
-            MusicTitle.Text = "—";
-            MusicArtist.Text = "";
-            MusicAlbum.Text = "";
-            MusicSource.Text = "Nguồn: hệ thống (SMTC)";
-            return;
-        }
-        MusicStatus.Text = np.Status;
-        MusicTitle.Text = np.Title;
-        MusicArtist.Text = np.Artist;
-        MusicAlbum.Text = np.Album;
-        MusicSource.Text = "Nguồn: " + np.Source;
+        if (!_musicSubscribed) { _musicSubscribed = true; MusicPlayer.Changed += UpdateMusicUi; }
+        MMusicDir.Text = MusicPlayer.DefaultDir;
+        if (MusicPlayer.Playlist.Count == 0) MusicPlayer.Scan(MusicPlayer.DefaultDir);
+        RefreshLists();
+        UpdateFav();
+        UpdateMusicUi();
     }
 
-    private void RefreshMusic(object sender, RoutedEventArgs e) => LoadMusic();
+    private void RefreshLists()
+    {
+        MPlaylist.ItemsSource = MusicPlayer.Playlist.ConvertAll(System.IO.Path.GetFileNameWithoutExtension);
+        var hist = new List<string>();
+        foreach (var h in J("music.history.list").EnumerateArray()) hist.Add(h.GetString() ?? "");
+        MHistory.ItemsSource = hist;
+    }
+
+    private static string FmtTs(TimeSpan t) =>
+        t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
+
+    private void UpdateMusicUi()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            string cur = MusicPlayer.CurrentName;
+            MNowTitle.Text = string.IsNullOrEmpty(cur) ? "Chưa phát gì" : cur;
+            MStatus.Text = MusicPlayer.IsPlaying ? "Đang phát" : (MusicPlayer.CurrentPath is null ? "" : "Tạm dừng");
+            MPlayBtn.Content = MusicPlayer.IsPlaying ? "⏸" : "▶";
+            var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
+            if (!_seekDragging)
+            {
+                MSeek.Maximum = Math.Max(1, dur.TotalSeconds);
+                MSeek.Value = Math.Min(pos.TotalSeconds, MSeek.Maximum);
+            }
+            MTime.Text = $"{FmtTs(pos)} / {(dur.TotalSeconds > 0 ? FmtTs(dur) : "--:--")}";
+            var np = MusicMonitor.Current;
+            MSmtc.Text = np is null || string.IsNullOrEmpty(np.Title) ? "" : $"Hệ thống (SMTC): {np.Title} — {np.Artist} ({np.Status})";
+        }));
+    }
+
+    private void UpdateFav()
+    {
+        if (MusicPlayer.CurrentPath is { } cp)
+        {
+            try { MFav.IsChecked = J("music.fav.is", JsonSerializer.Serialize(new { path = cp })).GetBoolean(); } catch { }
+        }
+        else MFav.IsChecked = false;
+    }
+
+    private void MToggle(object sender, RoutedEventArgs e) => MusicPlayer.Toggle();
+    private void MPrev(object sender, RoutedEventArgs e) => MusicPlayer.Prev();
+    private void MNext(object sender, RoutedEventArgs e) => MusicPlayer.Next();
+    private void MStop(object sender, RoutedEventArgs e) => MusicPlayer.Stop();
+    private void MSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) => MusicPlayer.Seek(MSeek.Value);
+    private void MVol_Changed(object sender, RoutedPropertyChangedEventArgs<double> e) => MusicPlayer.SetVolume(e.NewValue);
+    private void MRepeat_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Repeat = MRepeat.IsChecked == true;
+    private void MFav_Click(object sender, RoutedEventArgs e)
+    {
+        if (MusicPlayer.CurrentPath is { } cp) { CoreNative.Call("music.fav.toggle", JsonSerializer.Serialize(new { path = cp })); UpdateFav(); }
+    }
+    private void MPickDir(object sender, RoutedEventArgs e)
+    {
+        using var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Chọn thư mục nhạc" };
+        if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+        {
+            Settings.Set("music_dir", dlg.SelectedPath);
+            MMusicDir.Text = dlg.SelectedPath;
+            MusicPlayer.Scan(dlg.SelectedPath);
+            RefreshLists();
+        }
+    }
+    private void MScan(object sender, RoutedEventArgs e) { MusicPlayer.Scan(MusicPlayer.DefaultDir); RefreshLists(); }
+    private void MPlaylist_Double(object sender, MouseButtonEventArgs e) { if (MPlaylist.SelectedIndex >= 0) MusicPlayer.PlayIndex(MPlaylist.SelectedIndex); }
+    private void MHistory_Double(object sender, MouseButtonEventArgs e)
+    {
+        if (MHistory.SelectedItem is string name)
+        {
+            var full = MusicPlayer.Playlist.Find(p => System.IO.Path.GetFileNameWithoutExtension(p) == name);
+            if (full is null) { MusicPlayer.Scan(MusicPlayer.DefaultDir); full = MusicPlayer.Playlist.Find(p => System.IO.Path.GetFileNameWithoutExtension(p) == name); }
+            if (full is not null) MusicPlayer.PlayIndex(Math.Max(0, MusicPlayer.Playlist.IndexOf(full)));
+        }
+    }
 
     private static string HumanSize(long b) => b switch
     {
@@ -479,6 +611,13 @@ public partial class DashboardWindow : Window
 
     private void ClearShelf(object sender, RoutedEventArgs e) { CoreNative.Call("shelf.clear"); LoadShelf(); }
 
+    private void ClearAllData(object sender, RoutedEventArgs e)
+    {
+        var r = MessageBox.Show("Xoá toàn bộ dữ liệu (thông báo, task, ghi chú, nhắc, clipboard, kệ)? Cài đặt được giữ lại. Không thể hoàn tác.",
+            "NEXORA", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (r == MessageBoxResult.Yes) { CoreNative.Call("data.clear"); LoadSettings(); }
+    }
+
     private void Shelf_DragOver(object sender, DragEventArgs e)
     {
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
@@ -511,11 +650,22 @@ public partial class DashboardWindow : Window
         }
     }
 
+    private void Vol_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loadingSettings) return;
+        int v = (int)Math.Round(e.NewValue);
+        if (VolumeService.SetVolume(v)) VolLabel.Text = $"{v}%";
+    }
+
+    private void Mute_Click(object sender, RoutedEventArgs e) => VolumeService.ToggleMute();
+
     private bool _loadingSettings;
     private void LoadSettings()
     {
         _loadingSettings = true;
         AutostartChk.IsChecked = Autostart.IsEnabled();
+        int vol = VolumeService.GetVolume();
+        if (vol >= 0) { VolSlider.Value = vol; VolLabel.Text = $"{vol}%"; } else VolLabel.Text = "n/a";
 
         if (ClipKeep.Items.Count == 0)
             foreach (int k in new[] { 50, 100, 200, 500 }) ClipKeep.Items.Add(k);
@@ -524,6 +674,11 @@ public partial class DashboardWindow : Window
 
         AboutInfo.Text = $"NEXORA (WPF) · app {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · " +
                          $"{J("modules.list").GetArrayLength()} modules\nDB: {App.DbPath}";
+        var di = J("data.info");
+        DataInfo.Text = $"Dữ liệu: {di.GetProperty("notifications").GetInt64()} thông báo · " +
+                        $"{di.GetProperty("tasks").GetInt64()} việc · {di.GetProperty("notes").GetInt64()} ghi chú · " +
+                        $"{di.GetProperty("reminders").GetInt64()} nhắc · {di.GetProperty("clipboard").GetInt64()} clipboard · " +
+                        $"{di.GetProperty("shelf").GetInt64()} kệ · {di.GetProperty("dbBytes").GetInt64() / 1024} KB DB";
         _loadingSettings = false;
 
         AccentRow.Children.Clear();

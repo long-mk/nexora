@@ -1,0 +1,34 @@
+<Window x:Class="Nexora.App.ShotViewerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Screenshot" Width="1100" Height="760"
+        WindowStartupLocation="CenterScreen" Background="#FF0B0C0E">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Background="#FF17181C" Padding="10,8">
+            <StackPanel Orientation="Horizontal">
+                <Button Content="◀" Style="{StaticResource GhostBtn}" Click="Prev"/>
+                <TextBlock x:Name="FileName" Foreground="#FFF2F3F5" VerticalAlignment="Center"
+                           Margin="12,0" FontSize="14" FontWeight="SemiBold"/>
+                <Button Content="▶" Style="{StaticResource GhostBtn}" Click="Next"/>
+                <Border Width="1" Background="#33FFFFFF" Margin="12,4"/>
+                <Button Content="−" Style="{StaticResource GhostBtn}" Click="ZoomOut"/>
+                <TextBlock x:Name="ZoomLabel" Foreground="#FFF2F3F5" VerticalAlignment="Center" Width="52" TextAlignment="Center"/>
+                <Button Content="+" Style="{StaticResource GhostBtn}" Click="ZoomIn"/>
+                <Button Content="100%" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="Zoom100"/>
+                <Button Content="Vừa" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="ZoomFit"/>
+                <Border Width="1" Background="#33FFFFFF" Margin="12,4"/>
+                <Button Content="🗑 Thùng rác" Style="{StaticResource GhostBtn}" Click="DeleteShot"/>
+                <Button Content="✕" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="CloseWin"/>
+            </StackPanel>
+        </Border>
+        <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                      Background="#FF0B0C0E" PreviewMouseWheel="OnWheel"
+                      MouseLeftButtonDown="OnPanStart" MouseLeftButtonUp="OnPanEnd" MouseMove="OnPanMove">
+            <Image x:Name="Img" Stretch="None" RenderOptions.BitmapScalingMode="HighQuality">
+                <Image.LayoutTransform>
+                    <ScaleTransform x:Name="ZoomT" ScaleX="1" ScaleY="1"/>
+                </Image.LayoutTransform>
+            </Image>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

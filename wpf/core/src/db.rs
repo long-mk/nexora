@@ -48,7 +48,11 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS shelf_items(
              id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE,
-             name TEXT NOT NULL, added_at INTEGER NOT NULL);",
+             name TEXT NOT NULL, added_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS music_fav(
+             path TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS music_history(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, played_at INTEGER NOT NULL);",
     )
     .map_err(|e| format!("migrate: {e}"))?;
     // Best-effort upgrade for DBs created before the reminders.notified column existed.
@@ -323,6 +327,57 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
+        "notifications.markRead" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE notifications SET read = 1 WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notifications.clear" => {
+            conn.execute("DELETE FROM notifications", []).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notes.update" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            let body = arg["body"].as_str().ok_or("body required")?;
+            if body.trim().is_empty() {
+                return Err("body trống".into());
+            }
+            conn.execute("UPDATE notes SET body = ?2 WHERE id = ?1", params![id, body])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "notes.pin" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE notes SET pinned = 1 - pinned WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "reminders.complete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("UPDATE reminders SET done = 1 - done WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "data.info" => {
+            let count = |t: &str| -> i64 {
+                conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)).unwrap_or(0)
+            };
+            let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
+            let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap_or(0);
+            Ok(json!({
+                "notifications": count("notifications"), "notes": count("notes"),
+                "tasks": count("tasks"), "reminders": count("reminders"),
+                "clipboard": count("clipboard_items"), "screenshots": count("screenshots"),
+                "shelf": count("shelf_items"), "dbBytes": pages * page_size,
+            }))
+        }
+        "data.clear" => {
+            for t in ["notifications", "notes", "tasks", "reminders", "clipboard_items", "screenshots", "shelf_items"] {
+                conn.execute(&format!("DELETE FROM {t}"), []).map_err(|e| format!("{t}: {e}"))?;
+            }
+            Ok(json!({ "ok": true }))
+        }
         "clipboard.add" => {
             let content = arg["content"].as_str().ok_or("content required")?;
             if content.trim().is_empty() {
@@ -486,6 +541,46 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
             conn.execute("DELETE FROM shelf_items", []).map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
+        "music.fav.toggle" => {
+            let path = arg["path"].as_str().ok_or("path required")?;
+            let n = conn.execute("DELETE FROM music_fav WHERE path = ?1", params![path]).map_err(|e| e.to_string())?;
+            if n == 0 {
+                conn.execute("INSERT INTO music_fav(path, added_at) VALUES (?1,?2)", params![path, now_ms()])
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "favorited": true }))
+            } else {
+                Ok(json!({ "favorited": false }))
+            }
+        }
+        "music.fav.list" => {
+            let mut st = conn
+                .prepare("SELECT path FROM music_fav ORDER BY added_at DESC LIMIT 500")
+                .map_err(|e| e.to_string())?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().map(|p| json!(p)).collect()))
+        }
+        "music.fav.is" => {
+            let path = arg["path"].as_str().ok_or("path required")?;
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM music_fav WHERE path = ?1", params![path], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            Ok(json!(n > 0))
+        }
+        "music.history.add" => {
+            let path = arg["path"].as_str().ok_or("path required")?;
+            conn.execute("INSERT INTO music_history(path, played_at) VALUES (?1,?2)", params![path, now_ms()])
+                .map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM music_history WHERE id NOT IN (SELECT id FROM music_history ORDER BY id DESC LIMIT 50)", [])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "music.history.list" => {
+            let mut st = conn
+                .prepare("SELECT DISTINCT path FROM music_history ORDER BY id DESC LIMIT 50")
+                .map_err(|e| e.to_string())?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            Ok(Value::Array(rows.flatten().map(|p| json!(p)).collect()))
+        }
         _ => Err(format!("unknown op: {op}")),
     }
 }
@@ -574,6 +669,29 @@ mod tests {
         for i in 0..5 { call("clipboard.add", &json!({"content": format!("trim-{i}")})).unwrap(); }
         call("clipboard.trim", &json!({"keep": 2})).unwrap();
         assert_eq!(call("clipboard.list", &json!({})).unwrap().as_array().unwrap().len(), 3);
+        // notes pin + reminders complete + data.info/clear
+        let nid2 = call("notes.add", &json!({"body":"ghi chu"})).unwrap()["id"].as_i64().unwrap();
+        call("notes.pin", &json!({"id": nid2})).unwrap();
+        assert_eq!(call("notes.list", &json!({})).unwrap()[0]["pinned"], json!(true));
+        let rid2 = call("reminders.add", &json!({"body":"lam viec","remindAt": now_ms() + 5000})).unwrap()["id"].as_i64().unwrap();
+        call("reminders.complete", &json!({"id": rid2})).unwrap();
+        let di = call("data.info", &json!({})).unwrap();
+        assert!(di["dbBytes"].as_i64().unwrap() > 0, "db size should be real");
+        call("data.clear", &json!({})).unwrap();
+        let di2 = call("data.info", &json!({})).unwrap();
+        assert_eq!(di2["notes"].as_i64().unwrap(), 0);
+        assert_eq!(di2["tasks"].as_i64().unwrap(), 0);
+        assert_eq!(di2["clipboard"].as_i64().unwrap(), 0);
+        // music favorites + history
+        assert_eq!(call("music.fav.is", &json!({"path":"m/a.mp3"})).unwrap(), json!(false));
+        call("music.fav.toggle", &json!({"path":"m/a.mp3"})).unwrap();
+        assert_eq!(call("music.fav.is", &json!({"path":"m/a.mp3"})).unwrap(), json!(true));
+        assert_eq!(call("music.fav.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        call("music.fav.toggle", &json!({"path":"m/a.mp3"})).unwrap();
+        assert_eq!(call("music.fav.list", &json!({})).unwrap().as_array().unwrap().len(), 0);
+        call("music.history.add", &json!({"path":"m/b.mp3"})).unwrap();
+        call("music.history.add", &json!({"path":"m/b.mp3"})).unwrap();
+        assert_eq!(call("music.history.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 }
