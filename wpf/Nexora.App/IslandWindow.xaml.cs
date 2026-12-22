@@ -255,7 +255,7 @@ public partial class IslandWindow : Window
         if (_expanded) RenderSection();
     }
 
-    private static readonly string[] Glyphs = { "🕒", "📊", "🎵", "📋", "🔔", "✅", "🖥️", "🔩", "📁" };
+    private static readonly string[] Glyphs = { "\uE823", "\uE9D9", "\uEC4F", "\uE77F", "\uEA8F", "\uE73E", "\uE7F4", "\uE950", "\uE8B7" };
 
     private void RenderSection()
     {
