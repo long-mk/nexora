@@ -19,6 +19,7 @@
                 <Button x:Name="NavClip" Content="Clipboard" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="clip"/>
                 <Button x:Name="NavScreen" Content="Screen Tools" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="screen"/>
                 <Button x:Name="NavMusic" Content="Music" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="music"/>
+                <Button x:Name="NavShelf" Content="File Shelf" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="shelf"/>
                 <Button x:Name="NavSettings" Content="Settings" Style="{StaticResource NavBtn}" Click="Nav_Click" Tag="settings"/>
             </StackPanel>
         </Border>
@@ -143,6 +144,18 @@
                         </StackPanel>
                     </Border>
                     <Button Content="↻ Làm mới" Style="{StaticResource GhostBtn}" Margin="0,16,0,0" HorizontalAlignment="Left" Click="RefreshMusic"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <ScrollViewer x:Name="PageShelf" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="File Shelf" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+                    <TextBlock Text="Kệ lưu nhanh các file hay dùng. Không di chuyển file gốc." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,12">
+                        <Button Content="➕ Thêm file" Style="{StaticResource GhostBtn}" Click="AddShelfFiles"/>
+                        <Button Content="Xoá tất cả" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="ClearShelf"/>
+                    </StackPanel>
+                    <ItemsControl x:Name="ShelfList"/>
                 </StackPanel>
             </ScrollViewer>
 

@@ -44,7 +44,10 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'text',
              content TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS screenshots(
-             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, created_at INTEGER NOT NULL);",
+             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS shelf_items(
+             id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE,
+             name TEXT NOT NULL, added_at INTEGER NOT NULL);",
     )
     .map_err(|e| format!("migrate: {e}"))?;
     seed_modules(conn);
@@ -392,6 +395,64 @@ pub fn call(op: &str, arg: &Value) -> Result<Value, String> {
             conn.execute("DELETE FROM screenshots", []).map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
+        "shelf.add" => {
+            let path = arg["path"].as_str().ok_or("path required")?;
+            if path.trim().is_empty() {
+                return Err("path trống".into());
+            }
+            let name = arg["name"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.to_string())
+                });
+            conn.execute(
+                "INSERT INTO shelf_items(path, name, added_at) VALUES (?1,?2,?3) ON CONFLICT(path) DO UPDATE SET name=?2, added_at=?3",
+                params![path, name, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "id": conn.last_insert_rowid() }))
+        }
+        "shelf.list" => {
+            let mut st = conn
+                .prepare("SELECT id, path, name, added_at FROM shelf_items ORDER BY added_at DESC LIMIT 200")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut arr = Vec::new();
+            for r in rows.flatten() {
+                // Stat the real file so the UI shows live existence + size (never fabricated).
+                let md = std::fs::metadata(&r.1).ok();
+                arr.push(json!({
+                    "id": r.0, "path": r.1, "name": r.2, "addedAt": r.3,
+                    "exists": md.is_some(),
+                    "size": md.as_ref().map(|m| m.len()).unwrap_or(0),
+                    "isDir": md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+                }));
+            }
+            Ok(Value::Array(arr))
+        }
+        "shelf.delete" => {
+            let id = arg["id"].as_i64().ok_or("id required")?;
+            conn.execute("DELETE FROM shelf_items WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "shelf.clear" => {
+            conn.execute("DELETE FROM shelf_items", []).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
         _ => Err(format!("unknown op: {op}")),
     }
 }
@@ -454,6 +515,21 @@ mod tests {
         let sid = call("screenshots.list", &json!({})).unwrap()[0]["id"].as_i64().unwrap();
         call("screenshots.delete", &json!({"id": sid})).unwrap();
         assert_eq!(call("screenshots.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        // file shelf: real file exists + size; missing file flagged not-exists
+        let f = std::env::temp_dir().join(format!("nexora_shelf_{}.txt", std::process::id()));
+        std::fs::write(&f, b"12345").unwrap();
+        let fp = f.to_string_lossy().to_string();
+        call("shelf.add", &json!({"path": fp})).unwrap();
+        call("shelf.add", &json!({"path": "C:/no/such/file_zzz.bin"})).unwrap();
+        let sh = call("shelf.list", &json!({})).unwrap();
+        assert_eq!(sh.as_array().unwrap().len(), 2);
+        let real = sh.as_array().unwrap().iter().find(|x| x["exists"] == json!(true)).unwrap();
+        assert_eq!(real["size"].as_u64().unwrap(), 5);
+        let gone = sh.as_array().unwrap().iter().find(|x| x["exists"] == json!(false)).unwrap();
+        assert_eq!(gone["size"].as_u64().unwrap(), 0);
+        let _ = std::fs::remove_file(&f);
+        call("shelf.clear", &json!({})).unwrap();
+        assert_eq!(call("shelf.list", &json!({})).unwrap().as_array().unwrap().len(), 0);
         let _ = std::fs::remove_file(&path);
     }
 }

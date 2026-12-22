@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Microsoft.Win32;
 
 namespace Nexora.App;
 
@@ -40,6 +41,7 @@ public partial class DashboardWindow : Window
         PageClip.Visibility = On(page, "clip");
         PageScreen.Visibility = On(page, "screen");
         PageMusic.Visibility = On(page, "music");
+        PageShelf.Visibility = On(page, "shelf");
         PageSettings.Visibility = On(page, "settings");
         switch (page)
         {
@@ -52,6 +54,7 @@ public partial class DashboardWindow : Window
             case "clip": LoadClip(); break;
             case "screen": LoadScreen(); break;
             case "music": LoadMusic(); break;
+            case "shelf": LoadShelf(); break;
             case "settings": LoadSettings(); break;
         }
     }
@@ -416,6 +419,65 @@ public partial class DashboardWindow : Window
     }
 
     private void RefreshMusic(object sender, RoutedEventArgs e) => LoadMusic();
+
+    private static string HumanSize(long b) => b switch
+    {
+        < 1024 => $"{b} B",
+        < 1048576 => $"{b / 1024.0:F1} KB",
+        < 1073741824 => $"{b / 1048576.0:F1} MB",
+        _ => $"{b / 1073741824.0:F2} GB",
+    };
+
+    private void LoadShelf()
+    {
+        ShelfList.Items.Clear();
+        foreach (var it in J("shelf.list").EnumerateArray())
+        {
+            long id = it.GetProperty("id").GetInt64();
+            string path = it.GetProperty("path").GetString() ?? "";
+            string name = it.GetProperty("name").GetString() ?? path;
+            bool exists = it.GetProperty("exists").GetBoolean();
+            bool isDir = it.GetProperty("isDir").GetBoolean();
+            long size = it.GetProperty("size").GetInt64();
+
+            var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 6) };
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = (isDir ? "📁 " : "📄 ") + name, Foreground = Fg, FontWeight = FontWeights.SemiBold });
+            string meta = exists ? (isDir ? "Thư mục" : HumanSize(size)) : "⚠ không tìm thấy file";
+            sp.Children.Add(new TextBlock { Text = meta + "  ·  " + path, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            Grid.SetColumn(sp, 0);
+            g.Children.Add(sp);
+
+            var ops = new StackPanel { Orientation = Orientation.Horizontal };
+            var open = new Button { Content = "Mở", Style = (Style)FindResource("GhostBtn"), IsEnabled = exists };
+            open.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
+            ops.Children.Add(open);
+            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
+            del.Click += (_, _) => { CoreNative.Call("shelf.delete", $"{{\"id\":{id}}}"); LoadShelf(); };
+            ops.Children.Add(del);
+            Grid.SetColumn(ops, 1);
+            g.Children.Add(ops);
+            row.Child = g;
+            ShelfList.Items.Add(row);
+        }
+    }
+
+    private void AddShelfFiles(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Multiselect = true, Title = "Chọn file để đưa lên kệ" };
+        if (dlg.ShowDialog() != true) return;
+        foreach (var path in dlg.FileNames)
+        {
+            string name = Path.GetFileName(path);
+            CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path, name }));
+        }
+        LoadShelf();
+    }
+
+    private void ClearShelf(object sender, RoutedEventArgs e) { CoreNative.Call("shelf.clear"); LoadShelf(); }
 
     private void SetThemeDark(object sender, RoutedEventArgs e) { Settings.Set("theme", "dark"); Theme.Apply(); Show(_page); }
     private void SetThemeLight(object sender, RoutedEventArgs e) { Settings.Set("theme", "light"); Theme.Apply(); Show(_page); }

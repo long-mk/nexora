@@ -19,7 +19,7 @@ public partial class IslandWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     private static readonly string[] Sections =
-        { "Clock", "System", "Music", "Clipboard", "Notifications", "Productivity", "Screen", "Hardware" };
+        { "Clock", "System", "Music", "Clipboard", "Notifications", "Productivity", "Screen", "Hardware", "Shelf" };
 
     // Sizes per orientation (logical px).
     private (double w, double h) MiniSize => IsVertical ? (44, 150) : (160, 42);
@@ -254,6 +254,22 @@ public partial class IslandWindow : Window
                         AddLine(np.Artist.Length > 34 ? np.Artist[..34] + "…" : np.Artist, 12, true);
                         AddLine($"{np.Status} · {np.Source}", 11, true);
                     }
+                    break;
+                }
+            case "Shelf":
+                {
+                    int cnt = 0;
+                    using (var doc = JsonDocument.Parse(CoreNative.Call("shelf.list")))
+                    {
+                        foreach (var it in doc.RootElement.EnumerateArray())
+                        {
+                            string nm = it.GetProperty("name").GetString() ?? "";
+                            bool ok = it.GetProperty("exists").GetBoolean();
+                            AddLine((ok ? "" : "⚠ ") + (nm.Length > 34 ? nm[..34] + "…" : nm), 12, false);
+                            if (++cnt >= 4) break;
+                        }
+                    }
+                    if (cnt == 0) AddLine("Kệ trống", 12, true);
                     break;
                 }
             default:
