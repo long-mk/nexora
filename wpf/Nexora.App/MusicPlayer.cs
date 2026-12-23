@@ -90,10 +90,11 @@ public static class MusicPlayer
     private static void DisposePlayback()
     {
         _manualStop = true;
-        var o = _out; var r = _reader;
-        _out = null; _reader = null; _volume = null;
+        var o = _out; var r = _reader; var eq = _eq;
+        _out = null; _reader = null; _volume = null; _eq = null;
         try { if (o is not null) { o.PlaybackStopped -= OnStopped; o.Stop(); o.Dispose(); } } catch { }
         try { r?.Dispose(); } catch { }
+        try { eq?.Dispose(); } catch { }
     }
 
     /// Open + play a source (http URL or local file) off the UI thread; ignore if superseded.
@@ -107,13 +108,17 @@ public static class MusicPlayer
             WaveStream reader = source.StartsWith("http", StringComparison.OrdinalIgnoreCase)
                 ? new MediaFoundationReader(source)
                 : new AudioFileReader(source);
-            var vol = new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = (float)_vol };
+            ISampleProvider chain = reader.ToSampleProvider();
+            _eq = new TenBandEqSampleProvider(chain);   // always in chain; bypass = all gains 0 (applies live, no rebuild)
+            for (int i = 0; i < _eqGains.Length; i++) _eq.SetGain(i, _eqEnabled ? _eqGains[i] : 0);
+            chain = _eq;
+            var vol = new VolumeSampleProvider(chain) { Volume = (float)_vol };
             var outp = new WasapiOut();
             outp.PlaybackStopped += OnStopped;
             outp.Init(vol);
             outp.Play();
             if (gen != _gen) { // superseded while opening
-                try { outp.Stop(); outp.Dispose(); reader.Dispose(); } catch { }
+                try { outp.Stop(); outp.Dispose(); reader.Dispose(); _eq?.Dispose(); } catch { }
                 return;
             }
             _reader = reader; _volume = vol; _out = outp;
@@ -124,6 +129,8 @@ public static class MusicPlayer
         }).ContinueWith(t => { if (t.IsFaulted && gen == _gen) { IsPlaying = false; Raise(); } },
             TaskScheduler.Default);
     }
+
+    private static TenBandEqSampleProvider? _eq;
 
     private static void OnStopped(object? sender, StoppedEventArgs e)
     {
@@ -159,6 +166,7 @@ public static class MusicPlayer
             if (_metaFor != path) return;
             Meta = m;
             Raise();
+            StartLyrics(m.Title, m.Artist, 0);
         }
         catch { /* best-effort; keep filename fallback */ }
     }
@@ -210,6 +218,7 @@ public static class MusicPlayer
         _metaFor = "yt:" + song.VideoId;
         var token = "yt:" + song.VideoId;
         Raise();
+        StartLyrics(song.Title, song.Artist, 0);
         try
         {
             var url = await YtmClient.GetAudioUrlAsync(song.VideoId);
@@ -253,4 +262,49 @@ public static class MusicPlayer
     }
     public static void SetVolume(double v01) { _vol = Math.Clamp(v01, 0, 1); if (_volume is not null) _volume.Volume = (float)_vol; }
     public static double Volume => _vol;
+
+    // ---- 10-band EQ ----
+    private static bool _eqEnabled;
+    public static bool EqEnabled { get => _eqEnabled; set { _eqEnabled = value; ApplyEq(); } }
+    private static readonly double[] _eqGains = new double[10];
+    public static double[] EqGains => (double[])_eqGains.Clone();
+    public static void SetEqGain(int band, double db)
+    {
+        if (band < 0 || band >= _eqGains.Length) return;
+        _eqGains[band] = Math.Clamp(db, -12, 12);
+        _eq?.SetGain(band, _eqEnabled ? _eqGains[band] : 0);
+    }
+    public static void ApplyEq() { for (int i = 0; i < _eqGains.Length; i++) _eq?.SetGain(i, _eqEnabled ? _eqGains[i] : 0); }
+    public static void ApplyEqPreset(double[] g) { for (int i = 0; i < _eqGains.Length && i < g.Length; i++) { _eqGains[i] = Math.Clamp(g[i], -12, 12); _eq?.SetGain(i, _eqEnabled ? _eqGains[i] : 0); } }
+    public static void ResetEq() { for (int i = 0; i < _eqGains.Length; i++) { _eqGains[i] = 0; _eq?.SetGain(i, 0); } }
+
+    // ---- Lyrics (LRCLib synced lines, line-level karaoke) ----
+    public static event Action? LyricsChanged;
+    public static IReadOnlyList<LrcLine> Lyrics { get; private set; } = Array.Empty<LrcLine>();
+    private static CancellationTokenSource? _lrcCts;
+
+    /// Index of the lyric line active at `pos` (-1 if none reached yet).
+    public static int CurrentLineIndex(TimeSpan pos)
+    {
+        var l = Lyrics; int idx = -1;
+        for (int i = 0; i < l.Count; i++) { if (l[i].Time <= pos) idx = i; else break; }
+        return idx;
+    }
+
+    private static void StartLyrics(string title, string artist, double dur)
+    {
+        _lrcCts?.Cancel();
+        var cts = new CancellationTokenSource(); _lrcCts = cts;
+        Lyrics = Array.Empty<LrcLine>(); LyricsChanged?.Invoke();
+        _ = LoadLyricsAsync(title, artist, dur, cts.Token);
+    }
+
+    private static async Task LoadLyricsAsync(string title, string artist, double dur, CancellationToken ct)
+    {
+        IReadOnlyList<LrcLine> res = new List<LrcLine>();
+        try { res = await LrcClient.GetAsync(title, artist, dur, ct) ?? new List<LrcLine>(); }
+        catch { }
+        if (ct.IsCancellationRequested) return;
+        Lyrics = res; LyricsChanged?.Invoke();
+    }
 }
