@@ -18,6 +18,8 @@ public partial class DashboardWindow : Window
     private static Brush Fg => (Brush)Application.Current.Resources["FgBrush"];
     private static Brush Muted => (Brush)Application.Current.Resources["MutedBrush"];
     private static Brush CardBg => (Brush)Application.Current.Resources["CardBrush"];
+    private static Brush Hover => (Brush)Application.Current.Resources["HoverBrush"];
+    private static Brush Track => (Brush)Application.Current.Resources["TrackBrush"];
 
     public DashboardWindow()
     {
@@ -47,16 +49,26 @@ public partial class DashboardWindow : Window
             Top = Math.Max(wa.Top, Top);
         }
         catch { }
+        ApplyTitleBar();
+    }
+
+    /// Match the native caption/border to the active theme (was always dark → looked off in light mode)
+    /// and round the window corners so it doesn't read as a flat box (DWM, no Mica needed).
+    private void ApplyTitleBar()
+    {
         try
         {
             var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            int dark = 1;
+            bool light = Settings.Str("theme", "dark") == "light";
+            int dark = light ? 0 : 1;
             DwmSetWindowAttribute(h, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
             DwmSetWindowAttribute(h, 19, ref dark, sizeof(int)); // pre-2004 immersive-dark value
-            int caption = 0x00141414; // COLORREF 0x00BBGGRR → dark grey (RGB 20,20,20)
-            DwmSetWindowAttribute(h, 35, ref caption, sizeof(int)); // DWMWA_CAPTION_COLOR (forces dark over OS accent)
-            int border = 0x002A2A2A;
-            DwmSetWindowAttribute(h, 34, ref border, sizeof(int)); // DWMWA_BORDER_COLOR
+            int caption = light ? 0x00F6F4F3 : 0x00141414; // DWMWA_CAPTION_COLOR (COLORREF 0x00BBGGRR)
+            DwmSetWindowAttribute(h, 35, ref caption, sizeof(int));
+            int border = light ? 0x00DADCE0 : 0x002A2A2A; // DWMWA_BORDER_COLOR
+            DwmSetWindowAttribute(h, 34, ref border, sizeof(int));
+            int round = 2; // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
+            DwmSetWindowAttribute(h, 33, ref round, sizeof(int));
         }
         catch { /* older Windows / non-composited: ignore */ }
     }
@@ -64,7 +76,7 @@ public partial class DashboardWindow : Window
     // Dashboard nav/page id → feature-module that gates it (infrastructure pages are always visible).
     private static readonly Dictionary<string, string> PageModule = new()
     {
-        ["system"] = "system", ["hardware"] = "hardware-hud", ["notif"] = "notifications",
+        ["system"] = "system", ["notif"] = "notifications",
         ["prod"] = "productivity", ["reminders"] = "productivity", ["clip"] = "clipboard",
         ["screen"] = "screen-tools", ["music"] = "music", ["shelf"] = "file-shelf",
     };
@@ -77,7 +89,7 @@ public partial class DashboardWindow : Window
             bool vis = !PageModule.TryGetValue(page, out var id) || ModuleManager.IsEnabled(id);
             b.Visibility = vis ? Visibility.Visible : Visibility.Collapsed;
         }
-        Set(NavSystem, "system"); Set(NavHardware, "hardware"); Set(NavNotif, "notif");
+        Set(NavSystem, "system"); Set(NavNotif, "notif");
         Set(NavProd, "prod"); Set(NavReminders, "reminders"); Set(NavClip, "clip");
         Set(NavScreen, "screen"); Set(NavMusic, "music"); Set(NavShelf, "shelf");
 
@@ -96,7 +108,6 @@ public partial class DashboardWindow : Window
         HighlightNav(page);
         PageOverview.Visibility = On(page, "overview");
         PageSystem.Visibility = On(page, "system");
-        PageHardware.Visibility = On(page, "hardware");
         PageNotif.Visibility = On(page, "notif");
         PageProd.Visibility = On(page, "prod");
         PageReminders.Visibility = On(page, "reminders");
@@ -109,7 +120,6 @@ public partial class DashboardWindow : Window
         {
             case "overview": LoadOverview(); break;
             case "system": LoadSystem(); break;
-            case "hardware": LoadHardware(); break;
             case "notif": LoadNotif(); break;
             case "prod": LoadProd(); break;
             case "reminders": LoadReminders(); break;
@@ -128,8 +138,7 @@ public partial class DashboardWindow : Window
     private static readonly Dictionary<string, (string title, string sub)> PageMeta = new()
     {
         ["overview"] = ("Overview", "Tổng quan hệ thống & các module đang bật"),
-        ["system"] = ("System", "Hiệu năng CPU / RAM / pin thời gian thực"),
-        ["hardware"] = ("Hardware", "Thông tin linh kiện & ổ đĩa"),
+        ["system"] = ("System", "Hiệu năng CPU / RAM / pin & phần cứng thời gian thực"),
         ["notif"] = ("Notifications", "Trung tâm thông báo"),
         ["prod"] = ("Productivity", "Công việc, ghi chú, hẹn giờ & Pomodoro"),
         ["reminders"] = ("Reminders", "Nhắc nhở định kỳ"),
@@ -150,7 +159,7 @@ public partial class DashboardWindow : Window
     {
         UIElement? v = page switch
         {
-            "overview" => PageOverview, "system" => PageSystem, "hardware" => PageHardware,
+            "overview" => PageOverview, "system" => PageSystem,
             "notif" => PageNotif, "prod" => PageProd, "reminders" => PageReminders,
             "clip" => PageClip, "screen" => PageScreen, "music" => PageMusic,
             "shelf" => PageShelf, "settings" => PageSettings, _ => null,
@@ -173,7 +182,7 @@ public partial class DashboardWindow : Window
         double target = _sidebarCollapsed ? 68 : 236;
         SidebarBorder.BeginAnimation(FrameworkElement.WidthProperty,
             new DoubleAnimation(target, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } });
-        foreach (var b in new[] { NavOverview, NavSystem, NavHardware, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
+        foreach (var b in new[] { NavOverview, NavSystem, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
         {
             if (b.Content is StackPanel sp && sp.Children.Count > 1 && sp.Children[1] is UIElement lbl)
                 lbl.Visibility = _sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
@@ -191,7 +200,7 @@ public partial class DashboardWindow : Window
         var sel = (Brush)Application.Current.Resources["NavSelBrush"];
         var fg = (Brush)Application.Current.Resources["FgBrush"];
         var muted = (Brush)Application.Current.Resources["MutedBrush"];
-        foreach (var b in new[] { NavOverview, NavSystem, NavHardware, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
+        foreach (var b in new[] { NavOverview, NavSystem, NavNotif, NavProd, NavReminders, NavClip, NavScreen, NavMusic, NavShelf, NavSettings })
         {
             bool on = (string)b.Tag == page;
             b.Background = on ? sel : Brushes.Transparent;
@@ -224,17 +233,20 @@ public partial class DashboardWindow : Window
             var bar = new Grid { Height = 4, Margin = new Thickness(0, 16, 0, 0) };
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(f, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - f, GridUnitType.Star) });
-            var track = new Border { Background = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), CornerRadius = new CornerRadius(2), Height = 4 };
+            var track = new Border { Background = Track, CornerRadius = new CornerRadius(2), Height = 4 };
             Grid.SetColumnSpan(track, 2); bar.Children.Add(track);
             var fill = new Border { Background = accent, CornerRadius = new CornerRadius(2), Height = 4 };
             Grid.SetColumn(fill, 0); bar.Children.Add(fill);
             sp.Children.Add(bar);
         }
 
+        var baseBorderColor = ((SolidColorBrush)Application.Current.Resources["BorderBrush"]).Color;
+        var revealColor = (Color)Application.Current.Resources["RevealColor"];
+        var bb = new SolidColorBrush(baseBorderColor);
         var card = new Border
         {
             Background = CardBg,
-            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+            BorderBrush = bb,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(20),
@@ -242,11 +254,22 @@ public partial class DashboardWindow : Window
             MinWidth = 210,
             Child = sp,
             RenderTransform = new TranslateTransform(0, 0),
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, BlurRadius = 14, ShadowDepth = 3, Opacity = 0.10 },
         };
-        card.MouseEnter += (_, _) => card.BeginAnimation(UIElement.RenderTransformProperty,
-            new System.Windows.Media.Animation.DoubleAnimation(-3, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
-        card.MouseLeave += (_, _) => card.BeginAnimation(UIElement.RenderTransformProperty,
-            new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        card.MouseEnter += (_, _) =>
+        {
+            card.BeginAnimation(UIElement.RenderTransformProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(-3, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+            bb.BeginAnimation(SolidColorBrush.ColorProperty,
+                new System.Windows.Media.Animation.ColorAnimation(revealColor, TimeSpan.FromMilliseconds(150)));
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            card.BeginAnimation(UIElement.RenderTransformProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+            bb.BeginAnimation(SolidColorBrush.ColorProperty,
+                new System.Windows.Media.Animation.ColorAnimation(baseBorderColor, TimeSpan.FromMilliseconds(200)));
+        };
         return card;
     }
 
@@ -260,11 +283,11 @@ public partial class DashboardWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(14, 12, 12, 12),
-            Margin = new Thickness(0, 0, 0, 8),
+            Margin = new Thickness(0, 0, 0, 10),
             Cursor = clickable ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow,
             Child = content,
         };
-        b.MouseEnter += (_, _) => b.Background = new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+        b.MouseEnter += (_, _) => b.Background = Hover;
         b.MouseLeave += (_, _) => b.Background = CardBg;
         return b;
     }
@@ -286,14 +309,24 @@ public partial class DashboardWindow : Window
     {
         OverviewInfo.Text = "";
         OverviewCards.Children.Clear();
+
+        // Now playing (music) — app-level, not machine metrics (those live in System).
+        string np = MusicPlayer.IsPlaying
+            ? (string.IsNullOrWhiteSpace(MusicPlayer.Title) ? "Đang phát" : MusicPlayer.Title)
+            : "Không phát gì";
+        OverviewCards.Children.Add(Card("Đang phát", np, null, "\uE768"));
+
+        int unread = 0; try { foreach (var _ in J("notifications.list", "{\"includeDismissed\":false}").EnumerateArray()) unread++; } catch { }
+        OverviewCards.Children.Add(Card("Chưa đọc", unread.ToString(), null, "\uE7E7"));
+
+        int rem = 0; try { foreach (var _ in J("reminders.list").EnumerateArray()) rem++; } catch { }
+        OverviewCards.Children.Add(Card("Việc cần làm", rem.ToString(), null, "\uE7C5"));
+
+        int sh = 0; try { foreach (var _ in J("shelf.list").EnumerateArray()) sh++; } catch { }
+        OverviewCards.Children.Add(Card("File trên kệ", sh.ToString(), null, "\uE8B7"));
+
         if (CoreNative.TryGetMetrics(out var m))
-        {
-            OverviewCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%", m.Cpu / 100.0, "\uE9D9"));
-            OverviewCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1}/{m.MemTotal / 1073741824.0:F0} GB", m.MemTotal > 0 ? (double)m.MemUsed / m.MemTotal : 0, "\uE968"));
-            OverviewCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}%" : "—", m.HasBattery == 1 ? m.BatteryPercent / 100.0 : null, "\uE83F"));
-            var n = J("notifications.unread");
-            OverviewCards.Children.Add(Card("Chưa đọc", n.ToString(), null, "\uE7E7"));
-        }
+            OverviewCards.Children.Add(Card("Uptime", FmtUptime(m.UptimeSecs), null, "\uE917"));
     }
 
     private void LoadSystem()
@@ -307,25 +340,15 @@ public partial class DashboardWindow : Window
             SystemCards.Children.Add(Card("Uptime", FmtUptime(m.UptimeSecs), null, "\uE917"));
         }
         else SystemCards.Children.Add(Card("System", "unavailable"));
+        LoadHardware(); // specs + disks now live inside the merged System page
     }
 
     private void RefreshSystem(object sender, RoutedEventArgs e) => LoadSystem();
 
     private void LoadHardware()
     {
-        HwCards.Children.Clear();
         DiskList.Items.Clear();
         var h = J("hardware.info");
-        double freqGhz = h.GetProperty("cpuFreqMhz").GetInt64() / 1000.0;
-        long memT = h.GetProperty("memTotal").GetInt64();
-        HwCards.Children.Add(Card("CPU", h.GetProperty("cpuBrand").GetString() ?? "—"));
-        HwCards.Children.Add(Card("Lõi", $"{h.GetProperty("physicalCores").GetInt32()} vật lý / {h.GetProperty("logicalCores").GetInt32()} logic"));
-        HwCards.Children.Add(Card("Xung nhịp", freqGhz > 0 ? $"{freqGhz:F2} GHz" : "không đọc được"));
-        HwCards.Children.Add(Card("Kiến trúc", h.GetProperty("cpuArch").GetString() ?? "—"));
-        HwCards.Children.Add(Card("Hệ điều hành", $"{h.GetProperty("osName").GetString()} {h.GetProperty("osVersion").GetString()}"));
-        HwCards.Children.Add(Card("Máy", h.GetProperty("hostname").GetString() ?? "—"));
-        HwCards.Children.Add(Card("RAM", $"{memT / 1073741824.0:F0} GB"));
-
         foreach (var d in h.GetProperty("disks").EnumerateArray())
         {
             long total = d.GetProperty("total").GetInt64();
@@ -358,8 +381,6 @@ public partial class DashboardWindow : Window
             DiskList.Items.Add(row);
         }
     }
-
-    private void RefreshHardware(object sender, RoutedEventArgs e) => LoadHardware();
 
     private void LoadReminders()
     {
@@ -654,29 +675,41 @@ public partial class DashboardWindow : Window
             int idx = i;
             var th = await Task.Run(() => ScreenToolsService.Thumb(s.Path, 220));
             if (epoch != _screenEpoch) return; // navigated away → stop
-            var img = new Image { Width = 170, Height = 100, Stretch = Stretch.UniformToFill };
-            if (th != null) img.Source = th;
+            var imgBox = new Grid { Width = 170, Height = 100 };
+            var art = new Border { CornerRadius = new CornerRadius(9), ClipToBounds = true, Background = (Brush)Application.Current.Resources["CardBrush"] };
+            art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 170, 100), 9, 9);
+            if (th != null) art.Child = new Image { Source = th, Stretch = Stretch.UniformToFill };
+            imgBox.Children.Add(art);
+
+            var tt = new TranslateTransform(0, 0);
             var cell = new Border
             {
                 Background = CardBg,
                 BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
                 BorderThickness = new Thickness(1),
-                Margin = new Thickness(0, 0, 10, 10),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(4),
-                Width = 178,
+                Margin = new Thickness(0, 0, 12, 12),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(6),
+                Width = 182,
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Child = new StackPanel
-                {
-                    Children =
-                    {
-                        img,
-                        new TextBlock { Text = s.Name, Foreground = Muted, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 4, 2, 0) },
-                    }
-                }
+                RenderTransform = tt,
+                Child = new StackPanel { Children = { imgBox, new TextBlock { Text = s.Name, Foreground = Muted, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 6, 2, 0) } } },
             };
-            cell.MouseLeftButtonUp += (_, _) => OpenViewer(idx);
+
+            var delBtn = new Button
+            {
+                Content = "\uE74D", ToolTip = "Xoá vào Thùng rác", Style = (Style)Application.Current.Resources["IconBtn"],
+                Width = 26, Height = 26, FontSize = 13, Foreground = System.Windows.Media.Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 6, 6, 0), Opacity = 0,
+            };
             string pth = s.Path;
+            delBtn.Click += (_, _) => _ = DeleteShot(cell, pth);
+            imgBox.Children.Add(delBtn);
+
+            cell.MouseEnter += (_, _) => { delBtn.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(140))); tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-2, TimeSpan.FromMilliseconds(140))); };
+            cell.MouseLeave += (_, _) => { delBtn.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140))); tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140))); };
+            cell.MouseLeftButtonUp += (_, _) => OpenViewer(idx);
             var cm = new ContextMenu();
             var openItem = new MenuItem { Header = "Mở xem" };
             openItem.Click += (_, _) => OpenViewer(idx);
@@ -725,6 +758,7 @@ public partial class DashboardWindow : Window
         UpdateLoginBtn();
         ApplyGate();
         if (_entered && !_homeLoaded) _ = LoadHome();
+        ResetBackdrop();
         UpdateMusicUi();
     }
 
@@ -820,6 +854,7 @@ public partial class DashboardWindow : Window
     {
         _homeLoaded = true;
         ShowPanel("home");
+        MusicGate.Visibility = Visibility.Collapsed; // home is showing → never leave the gate overlapping
         SetStatus("Đang tải trang chủ…");
         try
         {
@@ -852,9 +887,21 @@ public partial class DashboardWindow : Window
                 HomePanel.Children.Add(row);
             }
 
+            if (songs.Count == 0 && home.Playlists.Count == 0 && home.Chips.Count == 0)
+                HomePanel.Children.Add(EmptyState());
+
             SetStatus(songs.Count + home.Playlists.Count > 0 ? "Trang chủ · bấm để phát" : "Trang chủ trống");
         }
-        catch { SetStatus("Không tải được trang chủ"); }
+        catch { SetStatus("Không tải được trang chủ"); if (HomePanel != null) { HomePanel.Children.Clear(); HomePanel.Children.Add(EmptyState("Không tải được gợi ý", "Kiểm tra mạng hoặc thử Làm mới.")); } }
+    }
+
+    private static Border EmptyState(string title = "Chưa có nội dung", string sub = "Đăng nhập để nhận gợi ý cá nhân, hoặc bấm Làm mới.")
+    {
+        var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 40, 0, 40) };
+        sp.Children.Add(new TextBlock { Text = "\uE8D6", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 44, Foreground = (Brush)FindResourceStatic("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.6 });
+        sp.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResourceStatic("FgBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) });
+        sp.Children.Add(new TextBlock { Text = sub, FontSize = 13, Foreground = (Brush)FindResourceStatic("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
+        return new Border { Child = sp, HorizontalAlignment = HorizontalAlignment.Stretch };
     }
 
     private static TextBlock SectionHeader(string t) => new() { Text = t, FontSize = 22, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResourceStatic("FgBrush"), Margin = new Thickness(0, 20, 0, 12) };
@@ -890,7 +937,7 @@ public partial class DashboardWindow : Window
         Grid.SetColumn(dur, 2); g.Children.Add(dur);
 
         var row = new Border { Child = g, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 6, 12, 6), Cursor = Cursors.Hand, Background = System.Windows.Media.Brushes.Transparent };
-        row.MouseEnter += (_, _) => row.Background = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        row.MouseEnter += (_, _) => row.Background = Hover;
         row.MouseLeave += (_, _) => row.Background = System.Windows.Media.Brushes.Transparent;
         row.MouseLeftButtonUp += (_, _) => PlayShown(s);
         return row;
@@ -1035,20 +1082,37 @@ public partial class DashboardWindow : Window
         }));
     }
 
-    // Animate the backdrop toward the album art's dominant colour.
-    private Color _bs1 = Color.FromRgb(0x16, 0x16, 0x16), _bs2 = Color.FromRgb(0x0B, 0x0B, 0x0B);
+    // Animate the backdrop toward the album art's dominant colour, tinted over a theme-appropriate base.
+    private static byte T(double v) => (byte)Math.Clamp((int)Math.Round(v), 0, 255);
     private void UpdateBackdrop(BitmapSource? art)
     {
-        if (art is null) return;
+        bool light = Settings.Str("theme", "dark") == "light";
+        if (art is null) { ResetBackdrop(); return; }
         try
         {
             var c = AverageColor(art);
-            // subtle tint toward the cover colour over a near-black base (avoid muddy/brown)
-            var c1 = Color.FromArgb(255, (byte)(c.R * 0.16 + 26), (byte)(c.G * 0.16 + 26), (byte)(c.B * 0.16 + 30));
-            var c2 = Color.FromArgb(255, (byte)(c.R * 0.06 + 12), (byte)(c.G * 0.06 + 12), (byte)(c.B * 0.06 + 15));
+            Color c1, c2;
+            if (light)
+            {
+                // bright base with a gentle cover tint (keeps text readable)
+                c1 = Color.FromArgb(255, T(232 + c.R * 0.10), T(232 + c.G * 0.10), T(236 + c.B * 0.10));
+                c2 = Color.FromArgb(255, T(214 + c.R * 0.10), T(214 + c.G * 0.10), T(220 + c.B * 0.10));
+            }
+            else
+            {
+                // subtle tint toward the cover colour over a near-black base (avoid muddy/brown)
+                c1 = Color.FromArgb(255, T(c.R * 0.16 + 26), T(c.G * 0.16 + 26), T(c.B * 0.16 + 30));
+                c2 = Color.FromArgb(255, T(c.R * 0.06 + 12), T(c.G * 0.06 + 12), T(c.B * 0.06 + 15));
+            }
             Animate(Bs1, c1); Animate(Bs2, c2);
         }
         catch { }
+    }
+    private void ResetBackdrop()
+    {
+        bool light = Settings.Str("theme", "dark") == "light";
+        Animate(Bs1, light ? Color.FromRgb(0xF2, 0xF3, 0xF6) : Color.FromRgb(0x14, 0x14, 0x14));
+        Animate(Bs2, light ? Color.FromRgb(0xE6, 0xE8, 0xEC) : Color.FromRgb(0x0C, 0x0C, 0x0C));
     }
     private void Animate(GradientStop gs, Color to)
     {
@@ -1097,39 +1161,51 @@ public partial class DashboardWindow : Window
             bool isDir = it.GetProperty("isDir").GetBoolean();
             long size = it.GetProperty("size").GetInt64();
 
-            var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 6) };
             var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = (isDir ? "📁 " : "📄 ") + name, Foreground = Fg, FontWeight = FontWeights.SemiBold });
-            string meta = exists ? (isDir ? "Thư mục" : HumanSize(size)) : "⚠ không tìm thấy file";
-            sp.Children.Add(new TextBlock { Text = meta + "  ·  " + path, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            var tile = new Border { Width = 38, Height = 38, CornerRadius = new CornerRadius(10), VerticalAlignment = VerticalAlignment.Center, Background = Track };
+            tile.Child = new TextBlock { Text = isDir ? "\uE8B7" : "\uE8A5", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 18, Foreground = (Brush)Application.Current.Resources["AccentBrush"], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(tile, 0); g.Children.Add(tile);
+            var sp = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock { Text = name, Foreground = Fg, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis });
+            string parent = "";
+            try { parent = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(path) ?? "") ?? ""; } catch { }
+            string meta = exists ? (isDir ? "Thư mục" : HumanSize(size)) + (parent.Length > 0 ? "  ·  " + parent : "") : "Không tìm thấy file";
+            var metaBlock = new TextBlock { Text = meta, Foreground = Muted, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+            sp.Children.Add(metaBlock);
             string grp = it.TryGetProperty("grp", out var gp) ? gp.GetString() ?? "" : "";
-            var grpBox = new TextBox { Text = grp, Width = 120, Margin = new Thickness(0, 6, 0, 0), Style = (Style)FindResource("Input"), ToolTip = "Nhóm (Enter để lưu)" };
+            var grpRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            grpRow.Children.Add(new TextBlock { Text = "Nhóm", Foreground = Muted, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Width = 42 });
+            var grpBox = new TextBox { Text = grp, Width = 150, Style = (Style)FindResource("Input"), ToolTip = "Nhóm (Enter để lưu)" };
+            var grpHost = new Grid { Width = 150 };
+            grpHost.Children.Add(grpBox);
+            var grpPh = new TextBlock { Text = "không có…", Foreground = Muted, FontSize = 12, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Visibility = string.IsNullOrEmpty(grp) ? Visibility.Visible : Visibility.Collapsed };
+            grpBox.TextChanged += (_, _) => grpPh.Visibility = string.IsNullOrEmpty(grpBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            grpHost.Children.Add(grpPh);
+            grpRow.Children.Add(grpHost);
             long gid2 = id;
             void SaveGrp() { var g2 = grpBox.Text.Trim(); if (g2 != grp) { CoreNative.Call("shelf.setGroup", JsonSerializer.Serialize(new { id = gid2, grp = g2 })); grp = g2; } }
             grpBox.KeyDown += (_, ke) => { if (ke.Key == Key.Enter) { SaveGrp(); LoadShelf(); } };
             grpBox.LostFocus += (_, _) => SaveGrp();
-            sp.Children.Add(grpBox);
-            Grid.SetColumn(sp, 0);
+            sp.Children.Add(grpRow);
+            Grid.SetColumn(sp, 1);
             g.Children.Add(sp);
 
-            var ops = new StackPanel { Orientation = Orientation.Horizontal };
-            var open = new Button { Content = "Mở", Style = (Style)FindResource("GhostBtn"), IsEnabled = exists };
-            open.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } };
-            ops.Children.Add(open);
-            var reveal = new Button { Content = "Thư mục", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0), IsEnabled = exists };
-            string rpath = path;
-            reveal.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{rpath}\""); } catch { } };
-            ops.Children.Add(reveal);
-            var del = new Button { Content = "Xoá khỏi kệ", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Chỉ bỏ khỏi kệ — KHÔNG xoá file gốc" };
-            del.Click += (_, _) => { CoreNative.Call("shelf.delete", $"{{\"id\":{id}}}"); LoadShelf(); };
-            ops.Children.Add(del);
-            Grid.SetColumn(ops, 1);
+            var ops = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var open = IconAct("\uE8A7", exists ? "Mở" : "Không tìm thấy file", (_, _) => { try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { } });
+            open.IsEnabled = exists;
+            var reveal = IconAct("\uE838", "Mở trong thư mục", (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{path}\""); } catch { } });
+            reveal.IsEnabled = exists;
+            var del = IconAct("\uE74D", "Xoá khỏi kệ (không xoá file gốc)", (_, _) => { CoreNative.Call("shelf.delete", $"{{\"id\":{id}}}"); LoadShelf(); });
+            ops.Children.Add(open); ops.Children.Add(reveal); ops.Children.Add(del);
+            Grid.SetColumn(ops, 2);
             g.Children.Add(ops);
-            row.Child = g;
-            ShelfList.Items.Add(row);
+            var shelfRow = RowShell(g);
+            shelfRow.ToolTip = path;
+            if (!exists) { shelfRow.Opacity = 0.6; tile.Child = new TextBlock { Text = "\uE783", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 18, Foreground = Muted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }; }
+            ShelfList.Items.Add(shelfRow);
         }
         if (ShelfList.Items.Count == 0)
             ShelfList.Items.Add(new TextBlock { Text = "Kệ trống — kéo-thả file vào, hoặc bấm “Thêm file”.", Foreground = Muted });
@@ -1228,9 +1304,9 @@ public partial class DashboardWindow : Window
             CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path = f, name = Path.GetFileName(f) }));
         LoadShelf();
     }
+    private void SetThemeDark(object sender, RoutedEventArgs e) { if (_loadingSettings) return; Settings.Set("theme", "dark"); Theme.Apply(); ApplyTitleBar(); ResetBackdrop(); Show(_page); }
 
-    private void SetThemeDark(object sender, RoutedEventArgs e) { Settings.Set("theme", "dark"); Theme.Apply(); Show(_page); }
-    private void SetThemeLight(object sender, RoutedEventArgs e) { Settings.Set("theme", "light"); Theme.Apply(); Show(_page); }
+    private void SetThemeLight(object sender, RoutedEventArgs e) { if (_loadingSettings) return; Settings.Set("theme", "light"); Theme.Apply(); ApplyTitleBar(); ResetBackdrop(); Show(_page); }
     private void ToggleAutostart(object sender, RoutedEventArgs e)
     {
         if (AutostartChk.IsChecked == true) { Autostart.Enable(); Settings.Set("autostart", true); }
@@ -1268,6 +1344,8 @@ public partial class DashboardWindow : Window
     {
         _loadingSettings = true;
         ModuleManager.Reload();
+        bool light = Settings.Str("theme", "dark") == "light";
+        ThemeLight.IsChecked = light; ThemeDark.IsChecked = !light;
         AutostartChk.IsChecked = Autostart.IsEnabled();
         NotifCaptureChk.IsChecked = Settings.Bool("notif_capture", false);
         int vol = VolumeService.GetVolume();
@@ -1311,6 +1389,7 @@ public partial class DashboardWindow : Window
         foreach (var m in J("modules.list").EnumerateArray())
         {
             string id = m.GetProperty("id").GetString()!;
+            if (id == "hardware-hud") continue; // merged into System; hide legacy toggle (no fake affordance)
             bool en = m.GetProperty("enabled").GetBoolean();
             var row = new Border
             {

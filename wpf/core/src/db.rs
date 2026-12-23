@@ -71,7 +71,6 @@ const MODULES: &[(&str, &str, i32, bool)] = &[
     ("quick-settings", "Quick Settings", 2, false),
     ("music", "Music", 3, true),
     ("notifications", "Notifications", 4, false),
-    ("hardware-hud", "Hardware HUD", 4, false),
     ("clipboard", "Clipboard", 5, false),
     ("file-shelf", "File Shelf", 5, true),
     ("productivity", "Productivity", 6, false),

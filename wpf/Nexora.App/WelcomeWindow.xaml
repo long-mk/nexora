@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Chào mừng" Width="500" Height="340"
         WindowStartupLocation="CenterScreen" Topmost="True" ShowInTaskbar="True"
-        Background="{DynamicResource BgBrush}">
+        Background="{DynamicResource WindowBgBrush}">
     <StackPanel Margin="28">
         <TextBlock Text="Chào mừng đến NEXORA" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
         <TextBlock Margin="0,14,0,0" Foreground="{DynamicResource FgBrush}" TextWrapping="Wrap" LineHeight="22"

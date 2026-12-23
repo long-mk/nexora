@@ -22,7 +22,6 @@ public static class ModuleManager
         ("notifications", "Notifications"),
         ("productivity", "Productivity"),
         ("screen-tools", "Screen"),
-        ("hardware-hud", "Hardware"),
         ("file-shelf", "Shelf"),
     };
 

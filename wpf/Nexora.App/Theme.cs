@@ -17,11 +17,18 @@ public static class Theme
         {
             Set(R, "BgBrush", "#FFF3F4F6");
             Set(R, "PanelBrush", "#FFFFFFFF");
-            Set(R, "CardBrush", "#FFEAECEF");
+            Set(R, "CardBrush", "#FFFFFFFF");
             Set(R, "FgBrush", "#FF15171A");
             Set(R, "MutedBrush", "#FF5B6168");
             Set(R, "BorderBrush", "#22000000");
             Set(R, "PillBrush", "#F2FFFFFF");
+            Set(R, "HoverBrush", "#14000000");
+            Set(R, "TrackBrush", "#1F000000");
+            Set(R, "FieldBrush", "#12000000");
+            R["WindowBgBrush"] = Gradient("#FFF7F8FA", "#FFE9ECF1");
+            R["Glow1Color"] = Tint(accent, 0x3C);  // light: stronger so it isn't flat
+            R["Glow2Color"] = Color.FromArgb(0x2A, 0x4B, 0x7B, 0xC4);
+            R["RevealColor"] = Darken(accent, 0.55); // darkened accent → visible on light cards
         }
         else
         {
@@ -32,6 +39,13 @@ public static class Theme
             Set(R, "MutedBrush", "#FF9AA0A6");
             Set(R, "BorderBrush", "#33FFFFFF");
             Set(R, "PillBrush", "#F20C0D10");
+            Set(R, "HoverBrush", "#1AFFFFFF");
+            Set(R, "TrackBrush", "#22FFFFFF");
+            Set(R, "FieldBrush", "#1FFFFFFF");
+            R["WindowBgBrush"] = Gradient("#FF15161B", "#FF0C0D10");
+            R["Glow1Color"] = Tint(accent, 0x40);  // dark: stronger accent glow
+            R["Glow2Color"] = Color.FromArgb(0x33, 0x3B, 0x82, 0xF6); // dark: cool depth
+            R["RevealColor"] = Tint(accent, 0xFF); // dark: full accent border on hover
         }
         Set(R, "AccentBrush", accent);
         // Nav-selected = accent at ~20% alpha.
@@ -47,5 +61,33 @@ public static class Theme
     {
         try { R[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
         catch { /* ignore malformed colour, keep default */ }
+    }
+
+    // Vertical gradient brush from two hex stops (for window backdrops — avoids a flat look).
+    private static LinearGradientBrush Gradient(string top, string bottom)
+    {
+        var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0.4, 1) };
+        b.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(top), 0));
+        b.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(bottom), 1));
+        b.Freeze();
+        return b;
+    }
+
+    // Accent hex → a translucent Color at the given alpha (for ambient glow).
+    private static Color Tint(string hex, byte alpha)
+    {
+        try { var c = (Color)ColorConverter.ConvertFromString(hex); return Color.FromArgb(alpha, c.R, c.G, c.B); }
+        catch { return Color.FromArgb(alpha, 0xEA, 0xB3, 0x08); }
+    }
+
+    // Darken an accent hex toward black by a factor (0-1) so it stays legible on light surfaces.
+    private static Color Darken(string hex, double factor)
+    {
+        try
+        {
+            var c = (Color)ColorConverter.ConvertFromString(hex);
+            return Color.FromArgb(255, (byte)(c.R * factor), (byte)(c.G * factor), (byte)(c.B * factor));
+        }
+        catch { return Color.FromArgb(255, 0x8A, 0x6A, 0x05); }
     }
 }

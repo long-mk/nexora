@@ -109,7 +109,7 @@ public partial class IslandWindow : Window
         };
         foreach (var (tag, label) in new[]
         {
-            ("overview","Overview"),("system","System"),("hardware","Hardware"),
+            ("overview","Overview"),("system","System"),
             ("notif","Notifications"),("prod","Productivity"),("reminders","Reminders"),
             ("clip","Clipboard"),("screen","Screen Tools"),("music","Music"),
             ("shelf","File Shelf"),("settings","Settings"),
@@ -1027,8 +1027,8 @@ public partial class IslandWindow : Window
 
     private void Animate(double w, double h)
     {
-        var ease = new ExponentialEase { Exponent = 5, EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(280);
+        var ease = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.34 };
+        var dur = TimeSpan.FromMilliseconds(320);
         Pill.BeginAnimation(WidthProperty, new DoubleAnimation(w, dur) { EasingFunction = ease });
         Pill.BeginAnimation(HeightProperty, new DoubleAnimation(h, dur) { EasingFunction = ease });
     }
