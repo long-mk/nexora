@@ -51,7 +51,7 @@ jobs:
         run: choco install innosetup --no-progress
 
       - name: Build installer
-        run: & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" wpf/installer/nexora.iss
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" wpf/installer/nexora.iss'
 
       - name: Remove legacy Tauri v0.1.0 release + tag
         uses: actions/github-script@v7
