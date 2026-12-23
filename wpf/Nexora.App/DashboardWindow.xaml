@@ -296,6 +296,9 @@
                                     <Button x:Name="MSearchGo" Content="Tìm" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="MSearchGo_Click"/>
                                     <Button Content="🏠 Trang chủ" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MHome_Click"/>
                                     <Button Content="📻 Radio" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MRadio_Click"/>
+                                    <Button x:Name="MLoginBtn" Content="🔓 Đăng nhập" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MLogin_Click"/>
+                                    <Button Content="❤️ Yêu thích" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MLiked_Click"/>
+                                    <Button Content="🕘 Lịch sử" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MHistory2_Click"/>
                                     <TextBlock x:Name="MSearchStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0"/>
                                 </StackPanel>
                                 <ListBox x:Name="MYtList" Height="240" Margin="0,10,0,0" Background="Transparent" Foreground="{DynamicResource FgBrush}" BorderThickness="0" MouseDoubleClick="MYtList_Double"/>

@@ -27,6 +27,9 @@ public static class YtmClient
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly Regex TimeRx = new(@"^\d{1,2}(:\d{2}){1,2}$", RegexOptions.Compiled);
 
+    /// Signed-in session for personal endpoints (liked/history/library); null when signed out.
+    public static YtmSession? Session;
+
     public static async Task<List<YtmSong>> SearchAsync(string query, CancellationToken ct = default)
     {
         var body = new Dictionary<string, object>
@@ -263,6 +266,30 @@ public static class YtmClient
         };
         foreach (var (k, v) in headers) req.Headers.TryAddWithoutValidation(k, v);
         return req;
+    }
+
+    /// Liked songs (auth). Returns empty when signed out.
+    public static Task<List<YtmSong>> LikedAsync(CancellationToken ct = default) => BrowseSongsAsync("FEmusic_liked_videos", ct);
+
+    /// Listening history (auth). Returns empty when signed out.
+    public static Task<List<YtmSong>> HistoryAsync(CancellationToken ct = default) => BrowseSongsAsync("FEmusic_history", ct);
+
+    private static async Task<List<YtmSong>> BrowseSongsAsync(string browseId, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
+        if (Session is { HasAuth: true }) Session.Apply(req);
+        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var songs = new List<YtmSong>();
+        foreach (var it in FindAll(doc.RootElement, "musicResponsiveListItemRenderer"))
+        {
+            var s = ParseItem(it);
+            if (s is not null) songs.Add(s);
+        }
+        return songs;
     }
 
     // --- small recursive JSON helpers ---

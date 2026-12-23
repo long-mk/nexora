@@ -26,7 +26,7 @@ public partial class DashboardWindow : Window
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
         ReminderDate.SelectedDate = DateTime.Today;
         PreviewKeyDown += Dash_PreviewKeyDown;
-        Loaded += (_, _) => { ApplyModuleVisibility(); Show("overview"); };
+        Loaded += (_, _) => { YtmClient.Session ??= YtmSession.Load(); UpdateLoginBtn(); ApplyModuleVisibility(); Show("overview"); };
         ModuleManager.Changed += () => Dispatcher.Invoke(ApplyModuleVisibility);
     }
 
@@ -806,6 +806,35 @@ public partial class DashboardWindow : Window
             MSearchStatus.Text = $"Radio · {radio.Count} bài";
         }
         catch { MSearchStatus.Text = "Lỗi Radio"; }
+    }
+
+    private void UpdateLoginBtn()
+    {
+        bool on = YtmClient.Session is { HasAuth: true };
+        MLoginBtn.Content = on ? "🔓 Đã đăng nhập" : "🔓 Đăng nhập";
+    }
+
+    private void MLogin_Click(object sender, RoutedEventArgs e)
+    {
+        var w = new YtmLoginWindow { Owner = this };
+        if (w.ShowDialog() == true) { UpdateLoginBtn(); MSearchStatus.Text = "Đã lưu phiên đăng nhập."; }
+    }
+
+    private async void MLiked_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.LikedAsync(), "Yêu thích");
+    private async void MHistory2_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.HistoryAsync(), "Lịch sử");
+
+    private async System.Threading.Tasks.Task LoadPersonal(Func<System.Threading.Tasks.Task<System.Collections.Generic.List<YtmSong>>> f, string label)
+    {
+        if (YtmClient.Session is not { HasAuth: true }) { MSearchStatus.Text = "Hãy Đăng nhập Google trước"; return; }
+        MSearchStatus.Text = "Đang tải " + label + "…";
+        try
+        {
+            var list = await f();
+            MusicPlayer.SetYouTubeResults(list);
+            MYtList.ItemsSource = list.ConvertAll(YtLabel);
+            MSearchStatus.Text = list.Count > 0 ? $"{label} · {list.Count} bài · nhấp đúp để phát" : $"{label} trống";
+        }
+        catch { MSearchStatus.Text = "Không tải được " + label; }
     }
     private void MPlaylist_Double(object sender, MouseButtonEventArgs e) { if (MPlaylist.SelectedIndex >= 0) MusicPlayer.PlayIndex(MPlaylist.SelectedIndex); }
     private void MHistory_Double(object sender, MouseButtonEventArgs e)
