@@ -54,7 +54,7 @@ public static class YtmClient
             {
                 ["client"] = new Dictionary<string, object>
                 {
-                    ["clientName"] = "WEB_REMIX", ["clientVersion"] = WebRemixVersion, ["hl"] = "en", ["gl"] = "US",
+                    ["clientName"] = "WEB_REMIX", ["clientVersion"] = WebRemixVersion, ["hl"] = "vi", ["gl"] = "VN",
                 },
             },
             ["query"] = query,
@@ -73,6 +73,53 @@ public static class YtmClient
             if (items.Count >= 25) break;
         }
         return items;
+    }
+
+    /// Search autocomplete (YouTube's music/get_search_suggestions, as Aeri uses): query
+    /// suggestions + a few matching song/artist/album hits for the given input.
+    public static async Task<(List<string> Queries, List<YtmSong> Songs)> SearchSuggestionsAsync(string input, CancellationToken ct = default)
+    {
+        var queries = new List<string>(); var songs = new List<YtmSong>();
+        if (string.IsNullOrWhiteSpace(input)) return (queries, songs);
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["input"] = input };
+        using var req = Build("https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false", body,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
+        if (Session is { HasAuth: true }) Session.Apply(req);
+        try
+        {
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return (queries, songs);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var root = doc.RootElement;
+            var seenQ = new HashSet<string>();
+            foreach (var key in new[] { "searchSuggestionRenderer", "historySuggestionRenderer" })
+                foreach (var r in FindAll(root, key))
+                {
+                    if (r.TryGetProperty("suggestion", out var sug) && sug.TryGetProperty("runs", out var runs))
+                    {
+                        var text = ConcatRuns(runs);
+                        if (!string.IsNullOrWhiteSpace(text) && seenQ.Add(text)) queries.Add(text);
+                    }
+                }
+            var seenS = new HashSet<string>();
+            foreach (var it in FindAll(root, "musicResponsiveListItemRenderer"))
+            {
+                var s = ParseItem(it);
+                if (s is not null && !string.IsNullOrEmpty(s.Title) && seenS.Add(s.Title + "|" + s.Artist)) songs.Add(s);
+                if (songs.Count >= 6) break;
+            }
+        }
+        catch { /* network/cancel → empty */ }
+        return (queries, songs);
+    }
+
+    private static string ConcatRuns(JsonElement runs)
+    {
+        var sb = new StringBuilder();
+        if (runs.ValueKind == JsonValueKind.Array)
+            foreach (var r in runs.EnumerateArray())
+                if (r.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String) sb.Append(t.GetString());
+        return sb.ToString().Trim();
     }
 
     /// Home feed rows (browseId FEmusic_home). Works without sign-in (default/popular feed).
@@ -194,13 +241,12 @@ public static class YtmClient
 
         var rows = new List<YtmRow>();
         var seenShelf = new HashSet<string>();
-        foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer" })
+        foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer", "MtwoRowGridRenderer" })
         {
             foreach (var sh in FindAll(root, key))
             {
                 if (!seenShelf.Add(sh.ToString())) continue;
-                string title = Run0(sh, "title");
-                if (string.IsNullOrEmpty(title)) title = SimpleText(Run0Parent(sh, "header"));
+                string title = ShelfTitle(sh);
                 var cards = ParseCards(sh, new HashSet<string>());
                 if (cards.Count > 0) rows.Add(new YtmRow(string.IsNullOrWhiteSpace(title) ? "Gợi ý cho bạn" : title, cards.Take(24).ToList(), ContinuationToken(sh)));
                 if (rows.Count >= 16) break;
@@ -208,6 +254,54 @@ public static class YtmClient
             if (rows.Count >= 16) break;
         }
         return new YtmHome3(chips, rows);
+    }
+
+    // Extra feeds for a fuller guest home, fetched in parallel (so the page paints from HomeRowsAsync first).
+    public static async Task<List<YtmRow>> HomeExtrasAsync(CancellationToken ct = default)
+    {
+        var tasks = new[]
+        {
+            BrowseShelfAsync("FEmusic_new_releases", "Album mới phát hành", ct),
+            BrowseShelfAsync("FEmusic_charts", "Xếp hạng", ct),
+        };
+        var done = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var list = new List<YtmRow>();
+        foreach (var r in done) if (r is not null && r.Cards.Count > 0) list.Add(r);
+        return list;
+    }
+
+    // Shelf title lives at sh.title OR sh.header.<anyRenderer>.title (runs or simpleText).
+    private static string ShelfTitle(JsonElement sh)
+    {
+        string t = Run0(sh, "title");
+        if (!string.IsNullOrEmpty(t)) return t;
+        if (sh.TryGetProperty("header", out var h) && h.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in h.EnumerateObject())
+            {
+                var v = prop.Value;
+                if (v.ValueKind != JsonValueKind.Object || !v.TryGetProperty("title", out var tt)) continue;
+                if (tt.TryGetProperty("simpleText", out var st) && st.ValueKind == JsonValueKind.String) return st.GetString() ?? "";
+                if (tt.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
+                    foreach (var r in runs.EnumerateArray())
+                        if (r.TryGetProperty("text", out var x) && x.ValueKind == JsonValueKind.String) return x.GetString() ?? "";
+            }
+        }
+        return "";
+    }
+
+    // A whole browse page (new releases / charts) flattened into one titled card row.
+    private static async Task<YtmRow?> BrowseShelfAsync(string browseId, string title, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
+        if (Session is { HasAuth: true }) Session.Apply(req);
+        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return null;
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var cards = ParseCards(doc.RootElement, new HashSet<string>());
+        return cards.Count > 0 ? new YtmRow(title, cards.Take(24).ToList(), "") : null;
     }
 
     // Cards (songs + two-row tiles) found within a scope, de-duplicated.
@@ -365,7 +459,7 @@ public static class YtmClient
     {
         ["client"] = new Dictionary<string, object>
         {
-            ["clientName"] = "WEB_REMIX", ["clientVersion"] = WebRemixVersion, ["hl"] = "en", ["gl"] = "US",
+            ["clientName"] = "WEB_REMIX", ["clientVersion"] = WebRemixVersion, ["hl"] = "vi", ["gl"] = "VN",
         },
     };
 
@@ -463,26 +557,36 @@ public static class YtmClient
     }
 
     /// Download album art into a frozen BitmapSource (usable across threads). Null on failure.
+    /// Bounded concurrency + small cache so fast scrolling doesn't saturate the network or stutter.
+    private static readonly System.Threading.SemaphoreSlim ArtGate = new(4, 4);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, BitmapSource?> ArtCache = new();
     public static async Task<BitmapSource?> GetArtAsync(string url, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(url)) return null;
+        if (ArtCache.TryGetValue(url, out var cached)) return cached;
+        await ArtGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (ArtCache.TryGetValue(url, out cached)) return cached; // another task filled it while we waited
             using var resp = await Http.GetAsync(url, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-            return await Task.Run(() =>
+            var bmp = await Task.Run(() =>
             {
                 var img = new BitmapImage();
                 img.BeginInit();
+                img.DecodePixelWidth = 176;
                 img.CacheOption = BitmapCacheOption.OnLoad;
                 img.StreamSource = new System.IO.MemoryStream(bytes);
                 img.EndInit();
                 img.Freeze();
                 return (BitmapSource)img;
             }, ct).ConfigureAwait(false);
+            ArtCache[url] = bmp;
+            return bmp;
         }
         catch { return null; }
+        finally { ArtGate.Release(); }
     }
 
     private static HttpRequestMessage Build(string url, object body, params (string, string)[] headers)

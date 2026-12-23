@@ -35,6 +35,7 @@ public partial class App : Application
         DbPath = Path.Combine(dir, "nexora.db");
         CoreNative.Init(DbPath);
 
+        PreferIntegratedGpu(); // portable perf: on Optimus/hybrid laptops, prefer the GPU driving the display so WPF presents at native refresh (not capped by dGPU→panel copy). Applies from the next launch.
         Theme.Apply();
         Autostart.ApplyFromSettings();
         // Start only the background services whose feature-module is enabled (disabled ones idle → less RAM/CPU).
@@ -75,6 +76,21 @@ public partial class App : Application
     }
 
     public static void OpenDashboard() => Island?.ShowDashboard();
+
+    /// Self-register the Windows per-app GPU preference (Power saving = the iGPU that drives the laptop panel)
+    /// for this executable path, so hybrid/Optimus machines present WPF at native refresh instead of ~60Hz.
+    /// Only writes when the user hasn't set an explicit preference. Reversible: delete the value.
+    private static void PreferIntegratedGpu()
+    {
+        try
+        {
+            string path = Environment.ProcessPath ?? "";
+            if (string.IsNullOrEmpty(path)) return;
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+            if (key?.GetValue(path) is null) key?.SetValue(path, "GpuPreference=1;");
+        }
+        catch { /* best-effort; never block startup */ }
+    }
 
     public static void ShowBalloon(string title, string body)
     {

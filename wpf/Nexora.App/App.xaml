@@ -250,8 +250,8 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
                         <StackPanel Orientation="Horizontal" Background="Transparent">
-                            <Border x:Name="track" Width="40" Height="22" CornerRadius="11" Background="#33FFFFFF" VerticalAlignment="Center">
-                                <Ellipse x:Name="knob" Width="16" Height="16" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0"/>
+                            <Border x:Name="track" Width="40" Height="22" CornerRadius="11" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center">
+                                <Ellipse x:Name="knob" Width="16" Height="16" Fill="White" Stroke="{DynamicResource BorderBrush}" StrokeThickness="1" HorizontalAlignment="Left" Margin="3,0,0,0"/>
                             </Border>
                             <ContentPresenter VerticalAlignment="Center" Margin="10,0,0,0"/>
                         </StackPanel>

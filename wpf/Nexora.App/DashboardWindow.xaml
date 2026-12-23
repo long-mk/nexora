@@ -5,7 +5,10 @@
         Title="NEXORA — Dashboard"
         Width="1040" Height="720"
         WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource WindowBgBrush}">
+        Background="{DynamicResource WindowBgBrush}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
+        RenderOptions.BitmapScalingMode="LowQuality">
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
@@ -322,8 +325,8 @@
                                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#22FFFFFF"/></Trigger>
-                                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#33FFFFFF"/></Trigger>
+                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+                                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource TrackBrush}"/></Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
@@ -344,7 +347,7 @@
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Trigger>
-                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#22FFFFFF"/></Trigger>
+                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
@@ -360,7 +363,7 @@
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="b" Background="#1AFFFFFF" CornerRadius="16" Padding="14,7">
+                                        <Border x:Name="b" Background="{DynamicResource FieldBrush}" CornerRadius="16" Padding="14,7">
                                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <ControlTemplate.Triggers>
@@ -382,7 +385,7 @@
                     </Border>
 
                     <!-- Login gate: a single centered button until signed in -->
-                    <Grid x:Name="MusicGate" Background="{DynamicResource WindowBgBrush}">
+                    <Grid x:Name="MusicGate" Visibility="Collapsed" Background="{DynamicResource WindowBgBrush}">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Button Content="Đăng nhập với Google" Click="MLogin_Click" FontWeight="SemiBold" FontSize="15" Foreground="White" Cursor="Hand" HorizontalAlignment="Center"
                                     Padding="26,12">
@@ -409,23 +412,51 @@
                         </Grid.RowDefinitions>
 
                         <StackPanel Grid.Row="0">
-                            <StackPanel Orientation="Horizontal">
-                                <RadioButton x:Name="TabHome" Content="Trang chủ" Style="{StaticResource TabPill}" GroupName="mtab" IsChecked="True" Checked="Tab_Checked" Tag="home"/>
-                                <RadioButton Content="Tìm kiếm" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Tag="search"/>
-                                <RadioButton Content="Thư viện" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Tag="library"/>
-                                <Border Background="{DynamicResource FieldBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="18" Padding="12,0" Margin="18,0,0,0" Width="320" Height="36">
+                            <Grid Margin="0,0,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <RadioButton x:Name="TabHome" Content="Trang chủ" Style="{StaticResource TabPill}" GroupName="mtab" IsChecked="True" Checked="Tab_Checked" Tag="home"/>
+                                    <RadioButton Content="Tìm kiếm" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Tag="search"/>
+                                    <RadioButton Content="Thư viện" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Tag="library"/>
+                                </StackPanel>
+                                <Border x:Name="SearchBox" Grid.Column="1" Margin="20,0" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="22" Padding="14,0" Height="44" MaxWidth="520" HorizontalAlignment="Stretch">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-                                        <Grid Grid.Column="1" Margin="8,0,0,0">
-                                            <TextBox x:Name="MSearch" Background="{DynamicResource BgBrush}" BorderThickness="0" Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center" KeyDown="MSearch_KeyDown" TextChanged="MSearch_TextChanged" FontSize="13" VerticalContentAlignment="Center"/>
-                                            <TextBlock x:Name="SearchPh" Text="Tìm bài hát, nghệ sĩ…" Foreground="{DynamicResource MutedBrush}" FontSize="13" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                        <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                                        <Grid Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                            <TextBox x:Name="MSearch" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource FgBrush}" FontSize="15" Padding="0" VerticalAlignment="Center" VerticalContentAlignment="Center" KeyDown="MSearch_KeyDown" TextChanged="MSearch_TextChanged" CaretBrush="{DynamicResource FgBrush}"/>
+                                            <TextBlock x:Name="SearchPh" Text="Tìm bài hát, nghệ sĩ, album…" Foreground="{DynamicResource MutedBrush}" FontSize="15" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                         </Grid>
                                     </Grid>
                                 </Border>
-                                <Button x:Name="MQueueToggle" Content="&#xE8FD;" ToolTip="Hàng đợi" Style="{StaticResource IconT}" Margin="10,0,0,0" Click="MQueueToggle_Click"/>
-                                <Button x:Name="MRefreshBtn" Content="&#xE72C;" ToolTip="Làm mới gợi ý" Style="{StaticResource IconT}" Margin="8,0,0,0" Click="MRefresh_Click"/>
-                            </StackPanel>
+                                <Popup x:Name="SuggestPopup" PlacementTarget="{Binding ElementName=SearchBox}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" HorizontalOffset="20" VerticalOffset="4">
+                                    <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="6" MaxHeight="380" Width="440">
+                                        <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.25"/></Border.Effect>
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SuggestPanel"/></ScrollViewer>
+                                    </Border>
+                                </Popup>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="MQueueToggle" Content="&#xE8FD;" ToolTip="Hàng đợi" Style="{StaticResource IconT}" Click="MQueueToggle_Click"/>
+                                    <Button x:Name="MRefreshBtn" Content="&#xE72C;" ToolTip="Làm mới gợi ý" Style="{StaticResource IconT}" Margin="8,0,0,0" Click="MRefresh_Click"/>
+                                    <Button x:Name="AccountBtn" ToolTip="Tài khoản Google" Margin="8,0,0,0" Cursor="Hand" Width="34" Height="34" Click="AccountBtn_Click">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="b" CornerRadius="17" Background="{DynamicResource FieldBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                        <TextBlock x:Name="AccountGlyph" Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
                             <TextBlock x:Name="MSearchStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="2,12,0,0" Opacity="0.9"/>
                         </StackPanel>
 
@@ -434,16 +465,16 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="2,0">
+                            <ScrollViewer x:Name="MusicScroll" Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="2,0" IsDeferredScrollingEnabled="True" PreviewMouseWheel="MusicScroll_Wheel">
                                 <Grid>
                                     <StackPanel x:Name="HomePanel"/>
                                     <StackPanel x:Name="SearchPanel" Visibility="Collapsed" Opacity="0"/>
                                     <StackPanel x:Name="LibraryPanel" Visibility="Collapsed" Opacity="0">
                                         <StackPanel Orientation="Horizontal">
-                                            <Button Content="❤  Yêu thích" Style="{StaticResource PillAction}" Click="MLiked_Click"/>
-                                            <Button Content="🕘  Lịch sử" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MHistory2_Click"/>
+                                            <Button Content="Yêu thích" Style="{StaticResource PillAction}" Click="MLiked_Click"/>
+                                            <Button Content="Lịch sử" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MHistory2_Click"/>
                                             <Button Content="Radio bài đang phát" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MRadio_Click"/>
-                                            <Button x:Name="MLoginBtn" Content="Đăng nhập Google" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MLogin_Click"/>
+                                            <Button x:Name="MLoginBtn" Content="Đăng nhập Google" Style="{StaticResource PrimaryBtn}" Margin="10,0,0,0" Click="MLogin_Click"/>
                                         </StackPanel>
                                         <StackPanel x:Name="LibraryResults" Margin="0,20,0,0"/>
                                     </StackPanel>
@@ -477,15 +508,15 @@
                                     <TextBlock x:Name="MStatus" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,1,0,0" Opacity="0.85"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal">
-                                    <Button Content="&#xE70E;" Style="{StaticResource IconT}" Click="OpenNowPlaying_Click" ToolTip="Toàn màn" Margin="0,0,8,0"/>
+                                    <Button Content="&#xE70E;" Style="{StaticResource IconT}" Click="OpenNowPlaying_Click" ToolTip="Toàn màn" Margin="0,0,8,0" x:Name="MExpandBtn"/>
                                     <StackPanel Width="220" VerticalAlignment="Center" Margin="0,0,16,0">
                                         <Slider x:Name="MSeek" Minimum="0" Maximum="1" VerticalAlignment="Center" Thumb.DragCompleted="MSeek_Drag"/>
                                         <TextBlock x:Name="MTime" Foreground="{DynamicResource MutedBrush}" FontSize="11" HorizontalAlignment="Right" Margin="0,-2,0,0"/>
                                     </StackPanel>
                                     <ToggleButton x:Name="MShuffle" Content="&#xE8B1;" Style="{StaticResource IconToggle}" Checked="MShuffle_Chk" Unchecked="MShuffle_Chk"/>
-                                    <Button Content="&#xE892;" Style="{StaticResource IconT}" Click="MPrev"/>
+                                    <Button Content="&#xE892;" Style="{StaticResource IconT}" Click="MPrev" x:Name="MPrevBtn"/>
                                     <Button x:Name="MPlayBtn" Content="&#xE768;" Style="{StaticResource IconT}" Background="{DynamicResource AccentBrush}" Foreground="White" FontSize="18" Click="MToggle"/>
-                                    <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext"/>
+                                    <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext" x:Name="MNextBtn"/>
                                     <ToggleButton x:Name="MRepeat" Content="&#xE8EE;" Style="{StaticResource IconToggle}" Checked="MRepeat_Chk" Unchecked="MRepeat_Chk"/>
                                     <Slider x:Name="MVol" Width="84" Minimum="0" Maximum="1" Value="0.8" VerticalAlignment="Center" Margin="12,0,0,0" ValueChanged="MVol_Changed"/>
                                 </StackPanel>
@@ -527,9 +558,9 @@
                                 </Grid>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
                                     <ToggleButton x:Name="NPShuffle" Content="&#xE8B1;" Style="{StaticResource IconToggle}" Checked="NPShuffle_Chk" Unchecked="NPShuffle_Chk"/>
-                                    <Button Content="&#xE892;" Style="{StaticResource IconT}" Click="MPrev"/>
+                                    <Button Content="&#xE892;" Style="{StaticResource IconT}" Click="MPrev" x:Name="NPPrevBtn"/>
                                     <Button x:Name="NPPlayBtn" Content="&#xE768;" Style="{StaticResource IconT}" Background="{DynamicResource AccentBrush}" Foreground="White" FontSize="26" Width="52" Height="52" Click="MToggle"/>
-                                    <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext"/>
+                                    <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext" x:Name="NPNextBtn"/>
                                     <ToggleButton x:Name="NPRepeat" Content="&#xE8EE;" Style="{StaticResource IconToggle}" Checked="MRepeat_Chk" Unchecked="MRepeat_Chk"/>
                                 </StackPanel>
                                 <ToggleButton x:Name="EqToggle" Content="EQ" Style="{StaticResource IconToggle}" HorizontalAlignment="Center" Margin="0,16,0,0" Checked="EqToggle_Chk" Unchecked="EqToggle_Chk" ToolTip="Bộ cân bằng 10 dải"/>
@@ -589,7 +620,7 @@
                                 <Setter Property="Template">
                                     <Setter.Value>
                                         <ControlTemplate TargetType="RadioButton">
-                                            <Border x:Name="b" Background="{DynamicResource BgBrush}" CornerRadius="8" Padding="16,6">
+                                            <Border x:Name="b" Background="Transparent" CornerRadius="8" Padding="16,6">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -599,7 +630,7 @@
                                                 </Trigger>
                                                 <MultiTrigger>
                                                     <MultiTrigger.Conditions><Condition Property="IsChecked" Value="False"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
-                                                    <Setter TargetName="b" Property="Background" Value="#1FFFFFFF"/>
+                                                    <Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/>
                                                 </MultiTrigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
@@ -613,7 +644,7 @@
                                 <TextBlock Text="HIỂN THỊ" Style="{StaticResource SecHdr}"/>
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="Chủ đề" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Width="90"/>
-                                    <Border Background="#1AFFFFFF" CornerRadius="10" Padding="3">
+                                    <Border Background="{DynamicResource TrackBrush}" CornerRadius="10" Padding="3">
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton x:Name="ThemeDark" Content="Tối" GroupName="theme" Style="{StaticResource SegItem}" Checked="SetThemeDark"/>
                                             <RadioButton x:Name="ThemeLight" Content="Sáng" GroupName="theme" Style="{StaticResource SegItem}" Checked="SetThemeLight"/>

@@ -839,7 +839,7 @@ public partial class IslandWindow : Window
                 var login = new Button
                 {
                     Style = (Style)Resources["PillCardBtn"],
-                    Content = "🔒  Đăng nhập YouTube Music",
+                    Content = "Đăng nhập YouTube Music",
                     Foreground = FgB, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Stretch,
                     Margin = new Thickness(0, 2, 0, 2), Padding = new Thickness(10, 8, 10, 8),
                 };

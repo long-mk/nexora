@@ -24,6 +24,8 @@ public partial class DashboardWindow : Window
     public DashboardWindow()
     {
         InitializeComponent();
+        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle })
+            PressFx(btn, 0.9);
         for (int h = 0; h < 24; h++) ReminderTime.Items.Add($"{h:00}:00");
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
         ReminderDate.SelectedDate = DateTime.Today;
@@ -96,6 +98,8 @@ public partial class DashboardWindow : Window
 
         if (PageModule.TryGetValue(_page, out var curId) && !ModuleManager.IsEnabled(curId))
             Show("overview");
+        else if (_page == "overview")
+            LoadOverview(); // live-refresh cards when a module is toggled while Overview is open
     }
 
     private void Nav_Click(object sender, RoutedEventArgs e) => Show((string)((Button)sender).Tag);
@@ -313,20 +317,34 @@ public partial class DashboardWindow : Window
         OverviewInfo.Text = "";
         OverviewCards.Children.Clear();
 
+        // Each card only shows when its feature-module is enabled (tắt module → ẩn thẻ trên Overview).
+
         // Now playing (music) — app-level, not machine metrics (those live in System).
-        string np = MusicPlayer.IsPlaying
-            ? (string.IsNullOrWhiteSpace(MusicPlayer.Title) ? "Đang phát" : MusicPlayer.Title)
-            : "Không phát gì";
-        OverviewCards.Children.Add(Card("Đang phát", np, null, "\uE768"));
+        if (ModuleManager.IsEnabled("music"))
+        {
+            string np = MusicPlayer.IsPlaying
+                ? (string.IsNullOrWhiteSpace(MusicPlayer.Title) ? "Đang phát" : MusicPlayer.Title)
+                : "Không phát gì";
+            OverviewCards.Children.Add(Card("Đang phát", np, null, "\uE768"));
+        }
 
-        int unread = 0; try { foreach (var _ in J("notifications.list", "{\"includeDismissed\":false}").EnumerateArray()) unread++; } catch { }
-        OverviewCards.Children.Add(Card("Chưa đọc", unread.ToString(), null, "\uE7E7"));
+        if (ModuleManager.IsEnabled("notifications"))
+        {
+            int unread = 0; try { foreach (var _ in J("notifications.list", "{\"includeDismissed\":false}").EnumerateArray()) unread++; } catch { }
+            OverviewCards.Children.Add(Card("Chưa đọc", unread.ToString(), null, "\uE7E7"));
+        }
 
-        int rem = 0; try { foreach (var _ in J("reminders.list").EnumerateArray()) rem++; } catch { }
-        OverviewCards.Children.Add(Card("Việc cần làm", rem.ToString(), null, "\uE7C5"));
+        if (ModuleManager.IsEnabled("productivity"))
+        {
+            int rem = 0; try { foreach (var _ in J("reminders.list").EnumerateArray()) rem++; } catch { }
+            OverviewCards.Children.Add(Card("Việc cần làm", rem.ToString(), null, "\uE7C5"));
+        }
 
-        int sh = 0; try { foreach (var _ in J("shelf.list").EnumerateArray()) sh++; } catch { }
-        OverviewCards.Children.Add(Card("File trên kệ", sh.ToString(), null, "\uE8B7"));
+        if (ModuleManager.IsEnabled("file-shelf"))
+        {
+            int sh = 0; try { foreach (var _ in J("shelf.list").EnumerateArray()) sh++; } catch { }
+            OverviewCards.Children.Add(Card("File trên kệ", sh.ToString(), null, "\uE8B7"));
+        }
 
         if (CoreNative.TryGetMetrics(out var m))
             OverviewCards.Children.Add(Card("Uptime", FmtUptime(m.UptimeSecs), null, "\uE917"));
@@ -759,8 +777,9 @@ public partial class DashboardWindow : Window
     {
         if (!_musicSubscribed) { _musicSubscribed = true; MusicPlayer.Changed += UpdateMusicUi; MusicPlayer.LyricsChanged += () => Dispatcher.Invoke(() => { _lastLine = -2; RenderLyrics(); if (NowPlaying.Visibility == Visibility.Visible) UpdateNowPlaying(); }); }
         UpdateLoginBtn();
-        ApplyGate();
-        if (_entered && !_homeLoaded) _ = LoadHome();
+        _entered = true;
+        MusicGate.Visibility = Visibility.Collapsed; // no login gate — show the feed immediately (login stays available in Thư viện)
+        if (!_homeLoaded) _ = LoadHome();
         ResetBackdrop();
         UpdateMusicUi();
         StartAutoRefresh();
@@ -811,6 +830,72 @@ public partial class DashboardWindow : Window
     private static void Fade(FrameworkElement el, double to)
         => el.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(240)));
 
+    // ---- reusable motion helpers ----
+    // Press feedback: scale down while held, spring back on release. Safe for buttons/cards with no existing transform.
+    private static void PressFx(FrameworkElement el, double down = 0.94)
+    {
+        var s = new ScaleTransform(1, 1);
+        el.RenderTransformOrigin = new Point(0.5, 0.5);
+        el.RenderTransform = s;
+        void Set(double v, int ms)
+        {
+            var d = new DoubleAnimation(v, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            s.BeginAnimation(ScaleTransform.ScaleXProperty, d);
+            var d2 = new DoubleAnimation(v, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            s.BeginAnimation(ScaleTransform.ScaleYProperty, d2);
+        }
+        el.PreviewMouseLeftButtonDown += (_, _) => Set(down, 90);
+        el.MouseLeftButtonUp += (_, _) => Set(1.0, 170);
+        el.MouseLeave += (_, _) => Set(1.0, 170);
+    }
+
+    // Card motion: hover lift (translate) + press (scale) coexisting via a TransformGroup.
+    private static void CardFx(Border card)
+    {
+        var lift = new TranslateTransform(0, 0);
+        var press = new ScaleTransform(1, 1);
+        var tg = new TransformGroup(); tg.Children.Add(press); tg.Children.Add(lift);
+        card.RenderTransformOrigin = new Point(0.5, 0.5);
+        card.RenderTransform = tg;
+        void Lift(double y) => lift.BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(y, TimeSpan.FromMilliseconds(150)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        void Press(double v, int ms)
+        {
+            press.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(v, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            press.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(v, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }
+        card.MouseEnter += (_, _) => Lift(-3);
+        card.MouseLeave += (_, _) => { Lift(0); Press(1, 150); };
+        card.PreviewMouseLeftButtonDown += (_, _) => Press(0.96, 90);
+        card.MouseLeftButtonUp += (_, _) => Press(1, 170);
+    }
+
+    // Smoothly animate a ScrollViewer's horizontal offset (used by shelf arrows).
+    private static void HScroll(ScrollViewer sv, double to) => SmoothScroll.Of(sv, true).To(to);
+
+    // Slide + fade an overlay in from a Y offset.
+    private static void ShowOverlay(FrameworkElement el, double fromY)
+    {
+        var tt = new TranslateTransform(0, fromY);
+        el.RenderTransform = tt;
+        el.Opacity = 0;
+        el.Visibility = Visibility.Visible;
+        el.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    // Slide + fade an overlay out, then collapse it.
+    private static void HideOverlay(FrameworkElement el, double toY, Action? done = null)
+    {
+        var tt = el.RenderTransform as TranslateTransform ?? new TranslateTransform(0, 0);
+        el.RenderTransform = tt;
+        var fo = new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }, FillBehavior = FillBehavior.HoldEnd };
+        el.BeginAnimation(OpacityProperty, fo);
+        var ty = new DoubleAnimation(toY, TimeSpan.FromMilliseconds(240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+        ty.Completed += (_, _) => { el.Visibility = Visibility.Collapsed; done?.Invoke(); };
+        tt.BeginAnimation(TranslateTransform.YProperty, ty);
+    }
+
     // ---------------- song cards ----------------
     private Border BuildCard(YtmSong s)
     {
@@ -846,6 +931,7 @@ public partial class DashboardWindow : Window
         sp.Children.Add(new TextBlock { Text = s.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
         sp.Children.Add(new TextBlock { Text = s.Artist, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
         card.Child = sp;
+        CardFx(card);
         card.MouseLeftButtonUp += (_, _) => PlayShown(s);
         return card;
     }
@@ -885,22 +971,50 @@ public partial class DashboardWindow : Window
                 HomePanel.Children.Add(chips);
             }
 
+            if (YtmClient.Session is not { HasAuth: true })
+                HomePanel.Children.Add(BuildLoginBanner());
+
             foreach (var row in home.Rows) HomePanel.Children.Add(BuildShelfRow(row));
 
             if (home.Rows.Count == 0 && home.Chips.Count == 0) HomePanel.Children.Add(EmptyState());
 
             SetStatus(home.Rows.Count > 0 ? "Trang chủ · bấm thẻ để phát / mở" : "Trang chủ trống");
+
+            // Guest home is sparse — enrich with extra feeds in the BACKGROUND so the page already showed.
+            if (YtmClient.Session is not { HasAuth: true })
+            {
+                int seq = ++_homeSeq;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var extras = await YtmClient.HomeExtrasAsync();
+                        await Dispatcher.BeginInvoke(() =>
+                        {
+                            if (seq != _homeSeq || HomePanel is null) return;
+                            foreach (var r in extras) HomePanel.Children.Add(BuildShelfRow(r));
+                        });
+                    }
+                    catch { }
+                });
+            }
         }
         catch { SetStatus("Không tải được trang chủ"); if (HomePanel != null) { HomePanel.Children.Clear(); HomePanel.Children.Add(EmptyState("Không tải được gợi ý", "Kiểm tra mạng hoặc thử Làm mới.")); } }
     }
+
+    private int _homeSeq;
 
     // A titled, horizontally-scrollable strip of cards (mirrors a YouTube Music home shelf).
     private UIElement BuildShelfRow(YtmRow row)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var sv = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 2, 0, 4) };
-        var strip = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var c in row.Cards) strip.Children.Add(BuildFeedCard(c));
+        var sv = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 2, 0, 4), CanContentScroll = true };
+        var fef = new FrameworkElementFactory(typeof(VirtualizingStackPanel));
+        fef.SetValue(VirtualizingStackPanel.OrientationProperty, Orientation.Horizontal);
+        var strip = new ItemsControl { ItemsPanel = new ItemsPanelTemplate(fef) };
+        VirtualizingStackPanel.SetIsVirtualizing(strip, true);
+        VirtualizingStackPanel.SetVirtualizationMode(strip, VirtualizationMode.Recycling);
+        foreach (var c in row.Cards.Take(20)) strip.Items.Add(BuildFeedCard(c));
         if (!string.IsNullOrEmpty(row.Token))
         {
             var more = new Button { Content = "＋ Xem thêm", Style = (Style)Application.Current.Resources["GhostBtn"], Width = 150, Height = 200, Margin = new Thickness(0, 0, 16, 6), VerticalAlignment = VerticalAlignment.Top };
@@ -911,14 +1025,15 @@ public partial class DashboardWindow : Window
                 try
                 {
                     var (cards, next) = await YtmClient.ContinuationAsync(tok);
-                    int at = strip.Children.IndexOf(more);
-                    foreach (var c in cards) strip.Children.Insert(at++, BuildFeedCard(c));
-                    if (string.IsNullOrEmpty(next) || cards.Count == 0) { strip.Children.Remove(more); }
+                    int at = strip.Items.IndexOf(more);
+                    foreach (var c in cards) strip.Items.Insert(at++, BuildFeedCard(c));
+                    if (string.IsNullOrEmpty(next) || cards.Count == 0) { strip.Items.Remove(more); }
                     else { tok = next; more.Content = "＋ Xem thêm"; more.IsEnabled = true; busy = false; }
                 }
                 catch { more.Content = "Lỗi — thử lại"; more.IsEnabled = true; busy = false; }
             };
-            strip.Children.Add(more);
+            strip.Items.Add(more);
+            PressFx(more);
         }
         sv.Content = strip;
 
@@ -927,8 +1042,9 @@ public partial class DashboardWindow : Window
         var arrows = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var left = new Button { Content = "\uE76B", Style = (Style)Application.Current.Resources["IconBtn"], Width = 30, Height = 30, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Lùi" };
         var right = new Button { Content = "\uE76C", Style = (Style)Application.Current.Resources["IconBtn"], Width = 30, Height = 30, ToolTip = "Tới" };
-        left.Click += (_, _) => sv.ScrollToHorizontalOffset(Math.Max(0, sv.HorizontalOffset - 640));
-        right.Click += (_, _) => sv.ScrollToHorizontalOffset(sv.HorizontalOffset + 640);
+        left.Click += (_, _) => HScroll(sv, sv.HorizontalOffset - 5);
+        right.Click += (_, _) => HScroll(sv, sv.HorizontalOffset + 5);
+        PressFx(left); PressFx(right);
         arrows.Children.Add(left); arrows.Children.Add(right);
         hdr.Children.Add(arrows);
 
@@ -939,28 +1055,32 @@ public partial class DashboardWindow : Window
 
     private Border BuildFeedCard(YtmCard c)
     {
-        var card = new Border { Width = 176, Margin = new Thickness(0, 0, 16, 6), Cursor = Cursors.Hand, RenderTransform = new TranslateTransform(0, 0) };
+        var card = new Border { Width = 176, Margin = new Thickness(0, 0, 16, 6), Cursor = Cursors.Hand };
         var sp = new StackPanel();
         var art = new Border { Width = 164, Height = 164, CornerRadius = new CornerRadius(12), ClipToBounds = true, Background = (Brush)FindResource("FieldBrush") };
         art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 164, 164), 12, 12);
         var gArt = new Grid();
         gArt.Children.Add(new TextBlock { Text = "\uE8D6", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 34, Foreground = (Brush)FindResource("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.5 });
-        if (!string.IsNullOrEmpty(c.ThumbUrl))
-        {
-            var img = new Image { Stretch = Stretch.UniformToFill };
-            gArt.Children.Add(img);
-            var url = c.ThumbUrl;
-            _ = Task.Run(async () => { var bmp = await YtmClient.GetArtAsync(url); if (bmp is not null) await Dispatcher.BeginInvoke(() => img.Source = bmp); });
-        }
+        var img = new Image { Stretch = Stretch.UniformToFill };
+        if (!string.IsNullOrEmpty(c.ThumbUrl)) gArt.Children.Add(img);
         art.Child = gArt;
         sp.Children.Add(art);
         sp.Children.Add(new TextBlock { Text = c.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
         if (!string.IsNullOrEmpty(c.Subtitle)) sp.Children.Add(new TextBlock { Text = c.Subtitle, Margin = new Thickness(2, 2, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
         card.Child = sp;
 
-        var tt = (TranslateTransform)card.RenderTransform;
-        card.MouseEnter += (_, _) => tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-3, TimeSpan.FromMilliseconds(140)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        card.MouseLeave += (_, _) => tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        // Load art only when the card is actually realized (scrolled into view) → no off-screen download/decode bursts.
+        if (!string.IsNullOrEmpty(c.ThumbUrl))
+        {
+            var url = c.ThumbUrl; bool started = false;
+            card.Loaded += (_, _) =>
+            {
+                if (started) return; started = true;
+                _ = Task.Run(async () => { var bmp = await YtmClient.GetArtAsync(url); if (bmp is not null) await Dispatcher.BeginInvoke(() => img.Source = bmp); });
+            };
+        }
+
+        CardFx(card);
         var captured = c;
         card.MouseLeftButtonUp += async (_, _) => await OpenCard(captured);
         return card;
@@ -989,6 +1109,17 @@ public partial class DashboardWindow : Window
         }
     }
 
+    private Border BuildLoginBanner()
+    {
+        var dp = new DockPanel { LastChildFill = true };
+        var b = new Button { Content = "Đăng nhập", Style = (Style)Application.Current.Resources["PrimaryBtn"], Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        b.Click += (s, e) => MLogin_Click(s, e);
+        DockPanel.SetDock(b, Dock.Right);
+        dp.Children.Add(b);
+        dp.Children.Add(new TextBlock { Text = "Đăng nhập Google để thấy đầy đủ các kệ cá nhân hoá như YouTube Music — bản khách chỉ hiện vài kệ.", Foreground = (Brush)FindResource("MutedBrush"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+        return new Border { Background = (Brush)FindResource("CardBrush"), BorderBrush = (Brush)FindResource("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 4, 0, 16), Child = dp };
+    }
+
     private static Border EmptyState(string title = "Chưa có nội dung", string sub = "Đăng nhập để nhận gợi ý cá nhân, hoặc bấm Làm mới.")
     {
         var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 40, 0, 40) };
@@ -1006,6 +1137,7 @@ public partial class DashboardWindow : Window
         var b = new Button { Content = c.Title, Margin = new Thickness(0, 0, 8, 8), Cursor = Cursors.Hand, FontWeight = FontWeights.SemiBold };
         b.Style = (Style)PageMusic.Resources["ChipBtn"];
         b.Click += (_, _) => _ = LoadHome(string.IsNullOrEmpty(c.Params) ? null : c.Params);
+        PressFx(b);
         return b;
     }
 
@@ -1031,8 +1163,11 @@ public partial class DashboardWindow : Window
         Grid.SetColumn(dur, 2); g.Children.Add(dur);
 
         var row = new Border { Child = g, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 6, 12, 6), Cursor = Cursors.Hand, Background = System.Windows.Media.Brushes.Transparent };
-        row.MouseEnter += (_, _) => row.Background = Hover;
-        row.MouseLeave += (_, _) => row.Background = System.Windows.Media.Brushes.Transparent;
+        var rowBg = new SolidColorBrush(System.Windows.Media.Colors.Transparent); row.Background = rowBg;
+        var hoverC = ((SolidColorBrush)FindResource("HoverBrush")).Color;
+        row.MouseEnter += (_, _) => rowBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hoverC, TimeSpan.FromMilliseconds(140)));
+        row.MouseLeave += (_, _) => rowBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(System.Windows.Media.Colors.Transparent, TimeSpan.FromMilliseconds(180)));
+        PressFx(row);
         row.MouseLeftButtonUp += (_, _) => PlayShown(s);
         return row;
     }
@@ -1049,7 +1184,7 @@ public partial class DashboardWindow : Window
         sp.Children.Add(new TextBlock { Text = pl.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
         if (!string.IsNullOrEmpty(pl.Subtitle)) sp.Children.Add(new TextBlock { Text = pl.Subtitle, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
         card.Child = sp;
-        card.MouseEnter += (_, _) => card.BeginAnimation(RenderTransformProperty, null);
+        CardFx(card);
         card.MouseLeftButtonUp += async (_, _) =>
         {
             SetStatus($"Đang mở “{pl.Title}”…");
@@ -1065,15 +1200,81 @@ public partial class DashboardWindow : Window
     }
 
     // ---------------- search ----------------
-    private async void MSearch_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) await DoYtSearch(); }
+    private System.Windows.Threading.DispatcherTimer? _suggestTimer;
+    private int _suggestSeq;
+    private async void MSearch_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { SuggestPopup.IsOpen = false; await DoYtSearch(); }
+        else if (e.Key == Key.Escape) SuggestPopup.IsOpen = false;
+    }
     private void MSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (SearchPh is not null) SearchPh.Visibility = string.IsNullOrEmpty(MSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(MSearch.Text)) { SuggestPopup.IsOpen = false; return; }
+        if (_suggestTimer is null)
+        {
+            _suggestTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+            _suggestTimer.Tick += async (_, _) => { _suggestTimer!.Stop(); await LoadSuggestions(); };
+        }
+        _suggestTimer.Stop(); _suggestTimer.Start();
     }
+
+    private async Task LoadSuggestions()
+    {
+        string q = MSearch.Text?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(q)) { SuggestPopup.IsOpen = false; return; }
+        int seq = ++_suggestSeq;
+        var (queries, songs) = await YtmClient.SearchSuggestionsAsync(q);
+        if (seq != _suggestSeq || q != (MSearch.Text?.Trim() ?? "")) return; // stale
+        SuggestPanel.Children.Clear();
+        foreach (var s in songs) SuggestPanel.Children.Add(BuildSuggestSong(s));
+        if (songs.Count > 0 && queries.Count > 0)
+            SuggestPanel.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["BorderBrush"], Margin = new Thickness(8, 4, 8, 4) });
+        foreach (var t in queries) SuggestPanel.Children.Add(BuildSuggestQuery(t));
+        SuggestPopup.IsOpen = SuggestPanel.Children.Count > 0 && MSearch.IsFocused;
+    }
+
+    private Border SuggestRow(UIElement content, Action onClick)
+    {
+        var b = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 8), Cursor = Cursors.Hand, Child = content };
+        var bg = new SolidColorBrush(System.Windows.Media.Colors.Transparent); b.Background = bg;
+        var hc = ((SolidColorBrush)Application.Current.Resources["HoverBrush"]).Color;
+        b.MouseEnter += (_, _) => bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hc, TimeSpan.FromMilliseconds(130)));
+        b.MouseLeave += (_, _) => bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(System.Windows.Media.Colors.Transparent, TimeSpan.FromMilliseconds(170)));
+        PressFx(b);
+        b.MouseLeftButtonUp += (_, _) => onClick();
+        return b;
+    }
+    private Border BuildSuggestQuery(string text)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        sp.Children.Add(new TextBlock { Text = "\uE721", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 14, Foreground = (Brush)Application.Current.Resources["MutedBrush"], VerticalAlignment = VerticalAlignment.Center, Width = 26 });
+        sp.Children.Add(new TextBlock { Text = text, Foreground = (Brush)Application.Current.Resources["FgBrush"], FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        return SuggestRow(sp, () => { MSearch.Text = text; SuggestPopup.IsOpen = false; _ = DoYtSearch(); });
+    }
+    private Border BuildSuggestSong(YtmSong s)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var art = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(6), ClipToBounds = true, Background = (Brush)Application.Current.Resources["FieldBrush"] };
+        art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 40, 40), 6, 6);
+        var img = new Image { Stretch = Stretch.UniformToFill }; art.Child = img;
+        if (!string.IsNullOrEmpty(s.ThumbUrl)) { var u = s.ThumbUrl; _ = Task.Run(async () => { var bmp = await YtmClient.GetArtAsync(u); if (bmp is not null) await Dispatcher.BeginInvoke(() => img.Source = bmp); }); }
+        Grid.SetColumn(art, 0); g.Children.Add(art);
+        var info = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock { Text = s.Title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = (Brush)Application.Current.Resources["FgBrush"], TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = s.Artist, FontSize = 11, Foreground = (Brush)Application.Current.Resources["MutedBrush"], TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(info, 1); g.Children.Add(info);
+        var song = s;
+        return SuggestRow(g, () => { SuggestPopup.IsOpen = false; MusicPlayer.PlaySongs(new List<YtmSong> { song }, 0); SetStatus($"Đang phát · {song.Title}"); });
+    }
+
     private async Task DoYtSearch()
     {
         string q = MSearch.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(q)) return;
+        SuggestPopup.IsOpen = false;
         ShowPanel("search");
         SetStatus("Đang tìm…");
         try
@@ -1122,8 +1323,34 @@ public partial class DashboardWindow : Window
 
     private void UpdateLoginBtn()
     {
-        if (MLoginBtn is null) return;
-        MLoginBtn.Content = YtmClient.Session is { HasAuth: true } ? "🔓  Đã đăng nhập" : "🔓  Đăng nhập Google";
+        bool signedIn = YtmClient.Session is { HasAuth: true };
+        if (MLoginBtn is not null) MLoginBtn.Content = signedIn ? "Đã đăng nhập" : "Đăng nhập Google";
+        if (AccountBtn is not null && AccountGlyph is not null)
+        {
+            AccountBtn.ToolTip = signedIn ? "Đã đăng nhập — mở Thư viện" : "Đăng nhập Google";
+            AccountGlyph.Foreground = signedIn ? (Brush)Application.Current.Resources["AccentBrush"] : (Brush)Application.Current.Resources["MutedBrush"];
+        }
+    }
+    private void AccountBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (YtmClient.Session is { HasAuth: true })
+        {
+            var cm = new ContextMenu();
+            var lib = new MenuItem { Header = "Mở Thư viện" };
+            lib.Click += (_, _) => ShowPanel("library");
+            var outItem = new MenuItem { Header = "Đăng xuất" };
+            outItem.Click += (_, _) =>
+            {
+                try { YtmClient.Session?.Clear(); } catch { }
+                YtmClient.Session = null;
+                UpdateLoginBtn();
+                _homeLoaded = false; _ = LoadHome();
+                SetStatus("Đã đăng xuất");
+            };
+            cm.Items.Add(lib); cm.Items.Add(outItem);
+            cm.PlacementTarget = AccountBtn; cm.IsOpen = true;
+        }
+        else MLogin_Click(sender, e);
     }
     private void MLogin_Click(object sender, RoutedEventArgs e)
     {
@@ -1132,15 +1359,72 @@ public partial class DashboardWindow : Window
     }
 
     // ---------------- queue panel ----------------
+    private void MusicScroll_Wheel(object sender, MouseWheelEventArgs e)
+    {
+        // Force vertical wheel to scroll the content even when the cursor is over a horizontal shelf strip
+        // (nested horizontal ScrollViewers otherwise swallow the wheel event).
+        // Eased smooth-scroll via a lerp timer (animating the read-only offset DP is overwritten by ScrollViewer).
+        if (sender is ScrollViewer sv) { SmoothScroll.Of(sv, false).To(sv.VerticalOffset - e.Delta); e.Handled = true; }
+    }
+
+    /// Frame-rate-agnostic eased scroller: interpolates toward a target on the actual render tick
+    /// (CompositionTarget.Rendering) with time-based easing, so motion stays fluid at any present rate.
+    private sealed class SmoothScroll
+    {
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScrollViewer, SmoothScroll> Table = new();
+        private readonly ScrollViewer _sv; private readonly bool _horiz; private double _target;
+        private bool _hooked; private DateTime _last;
+        private SmoothScroll(ScrollViewer sv, bool horiz) { _sv = sv; _horiz = horiz; }
+        public static SmoothScroll Of(ScrollViewer sv, bool horiz)
+        {
+            if (!Table.TryGetValue(sv, out var s)) { s = new SmoothScroll(sv, horiz); Table.Add(sv, s); }
+            return s;
+        }
+        public void To(double t)
+        {
+            double max = _horiz ? _sv.ScrollableWidth : _sv.ScrollableHeight;
+            _target = Math.Clamp(t, 0, Math.Max(0, max));
+            if (!_hooked) { _last = DateTime.UtcNow; System.Windows.Media.CompositionTarget.Rendering += OnRender; _hooked = true; }
+        }
+        private void OnRender(object? sender, EventArgs e)
+        {
+            var now = DateTime.UtcNow; double dt = (now - _last).TotalMilliseconds; _last = now;
+            double cur = _horiz ? _sv.HorizontalOffset : _sv.VerticalOffset;
+            double k = 1 - Math.Exp(-dt / 34.0); // time-based ease → identical feel at 60 or 144Hz
+            double next = cur + (_target - cur) * k;
+            if (Math.Abs(_target - next) < 0.5) { Set(_target); Stop(); }
+            else Set(next);
+        }
+        private void Set(double v) { if (_horiz) _sv.ScrollToHorizontalOffset(v); else _sv.ScrollToVerticalOffset(v); }
+        private void Stop() { if (_hooked) { System.Windows.Media.CompositionTarget.Rendering -= OnRender; _hooked = false; } }
+    }
     private void MQueueToggle_Click(object sender, RoutedEventArgs e)
     {
-        QueuePanel.Visibility = QueuePanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        if (QueuePanel.Visibility == Visibility.Visible) RenderQueue();
+        if (QueuePanel.Visibility == Visibility.Visible)
+        {
+            var tt = new TranslateTransform(0, 0); QueuePanel.RenderTransform = tt;
+            var fo = new DoubleAnimation(0, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }, FillBehavior = FillBehavior.HoldEnd };
+            QueuePanel.BeginAnimation(OpacityProperty, fo);
+            var tx = new DoubleAnimation(40, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+            tx.Completed += (_, _) => QueuePanel.Visibility = Visibility.Collapsed;
+            tt.BeginAnimation(TranslateTransform.XProperty, tx);
+        }
+        else
+        {
+            RenderQueue();
+            var tt = new TranslateTransform(40, 0); QueuePanel.RenderTransform = tt;
+            QueuePanel.Opacity = 0; QueuePanel.Visibility = Visibility.Visible;
+            QueuePanel.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            tt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }
     }
+    private int _qCount = -1, _qIndex = -1;
     private void RenderQueue()
     {
-        QueueList.Items.Clear();
         var list = MusicPlayer.YtResults;
+        if (list.Count == _qCount && MusicPlayer.YtIndex == _qIndex) return; // unchanged → skip full rebuild
+        _qCount = list.Count; _qIndex = MusicPlayer.YtIndex;
+        QueueList.Items.Clear();
         for (int i = 0; i < list.Count; i++)
         {
             bool cur = i == MusicPlayer.YtIndex;
@@ -1151,6 +1435,7 @@ public partial class DashboardWindow : Window
                 Child = new TextBlock { Text = $"{list[i].Title} — {list[i].Artist}", FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = cur ? System.Windows.Media.Brushes.White : (Brush)FindResource("FgBrush") },
             };
             int idx = i;
+            PressFx(b);
             b.MouseLeftButtonUp += (_, _) => MusicPlayer.PlayYt(idx);
             QueueList.Items.Add(b);
         }
@@ -1167,8 +1452,7 @@ public partial class DashboardWindow : Window
             MStatus.Text = MusicPlayer.IsPlaying ? "Đang phát · YouTube Music" : (string.IsNullOrEmpty(cur) ? "" : "Tạm dừng");
             MPlayBtn.Content = MusicPlayer.IsPlaying ? "\uE769" : "\uE768"; // pause / play (MDL2)
             var art = MusicPlayer.Art;
-            MArt.Source = art;
-            UpdateBackdrop(art);
+            if (!ReferenceEquals(art, _lastArtRef)) { _lastArtRef = art; MArt.Source = art; UpdateBackdrop(art); }
             var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
             if (!_seekDragging) { MSeek.Maximum = Math.Max(1, dur.TotalSeconds); MSeek.Value = Math.Min(pos.TotalSeconds, MSeek.Maximum); }
             MTime.Text = $"{FmtTs(pos)} / {(dur.TotalSeconds > 0 ? FmtTs(dur) : "--:--")}";
@@ -1176,11 +1460,12 @@ public partial class DashboardWindow : Window
             if (NowPlaying.Visibility == Visibility.Visible) UpdateNowPlaying();
         }));
     }
+    private BitmapSource? _lastArtRef;
 
     // ---------------- Now Playing (full-screen + karaoke lyrics) ----------------
     private void OpenNowPlaying_Click(object sender, RoutedEventArgs e)
     {
-        NowPlaying.Visibility = Visibility.Visible;
+        ShowOverlay(NowPlaying, 60);
         RenderLyrics();
         BuildViz();
         UpdateNowPlaying();
@@ -1188,8 +1473,7 @@ public partial class DashboardWindow : Window
     }
     private void CloseNowPlaying_Click(object sender, RoutedEventArgs e)
     {
-        NowPlaying.Visibility = Visibility.Collapsed;
-        if (_vizHooked) { System.Windows.Media.CompositionTarget.Rendering -= Viz_Render; _vizHooked = false; }
+        HideOverlay(NowPlaying, 60, () => { if (_vizHooked) { System.Windows.Media.CompositionTarget.Rendering -= Viz_Render; _vizHooked = false; } });
     }
 
     // ---- visualizer ----
@@ -1206,9 +1490,13 @@ public partial class DashboardWindow : Window
             _vizBars.Add(r); VizPanel.Children.Add(r);
         }
     }
+    private DateTime _lastViz;
     private void Viz_Render(object? sender, EventArgs e)
     {
         if (NowPlaying.Visibility != Visibility.Visible || _vizBars.Count == 0) return;
+        var now = DateTime.UtcNow;
+        if ((now - _lastViz).TotalMilliseconds < 33) return; // ~30fps cap to keep CPU low & motion smooth
+        _lastViz = now;
         var spec = MusicPlayer.GetSpectrum(_vizBars.Count);
         for (int i = 0; i < _vizBars.Count; i++)
         {
@@ -1251,9 +1539,16 @@ public partial class DashboardWindow : Window
     {
         bool on = EqToggle.IsChecked == true;
         MusicPlayer.EqEnabled = on;
-        EqPanel.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        if (on)
+        {
+            if (!_eqBuilt) BuildEqUi();
+            var tt = new TranslateTransform(0, -10); EqPanel.RenderTransform = tt;
+            EqPanel.Opacity = 0; EqPanel.Visibility = Visibility.Visible;
+            EqPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }
+        else EqPanel.Visibility = Visibility.Collapsed;
         NPArtBox.Visibility = on ? Visibility.Collapsed : Visibility.Visible; // free vertical space so all 10 bands + presets fit
-        if (on && !_eqBuilt) BuildEqUi();
     }
     private void BuildEqUi()
     {
@@ -1615,7 +1910,7 @@ public partial class DashboardWindow : Window
         bool light = Settings.Str("theme", "dark") == "light";
         ThemeLight.IsChecked = light; ThemeDark.IsChecked = !light;
         AutostartChk.IsChecked = Autostart.IsEnabled();
-        NotifCaptureChk.IsChecked = Settings.Bool("notif_capture", false);
+        NotifCaptureChk.IsChecked = Settings.Bool("notif_capture", true);
         int vol = VolumeService.GetVolume();
         if (vol >= 0) { VolSlider.Value = vol; VolLabel.Text = $"{vol}%"; } else VolLabel.Text = "n/a";
 

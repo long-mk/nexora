@@ -37,10 +37,10 @@ public static class Theme
         {
             Set(R, "BgBrush", "#FF101114");
             Set(R, "PanelBrush", "#FF17181C");
-            Set(R, "CardBrush", "#FF191B20");
+            Set(R, "CardBrush", "#FF1F222A");
             Set(R, "FgBrush", "#FFF2F3F5");
             Set(R, "MutedBrush", "#FF9AA0A6");
-            Set(R, "BorderBrush", "#33FFFFFF");
+            Set(R, "BorderBrush", "#45FFFFFF");
             Set(R, "PillBrush", "#F20C0D10");
             Set(R, "HoverBrush", "#1AFFFFFF");
             Set(R, "TrackBrush", "#22FFFFFF");

@@ -16,7 +16,7 @@ public static class NotifyWatcher
     private static readonly HashSet<string> _seen = new();
     public static bool Enabled { get; private set; }
 
-    public static void ApplyFromSettings() => SetEnabled(Settings.Bool("notif_capture", false));
+    public static void ApplyFromSettings() => SetEnabled(Settings.Bool("notif_capture", true));
 
     public static void SetEnabled(bool on)
     {

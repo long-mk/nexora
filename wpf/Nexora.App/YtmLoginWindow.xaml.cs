@@ -28,7 +28,8 @@ public partial class YtmLoginWindow : Window
             var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null, udf, null);
             await Web.EnsureCoreWebView2Async(env);
             Web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-            Web.CoreWebView2.Navigate("https://music.youtube.com");
+            // Open the Google sign-in page directly (not the whole YouTube Music site), like Aeri.
+            Web.CoreWebView2.Navigate("https://accounts.google.com/ServiceLogin?service=youtube&uilel=0&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=vi");
 
             _poll.Tick += async (_, _) => await CheckAsync();
             _poll.Start();
@@ -46,9 +47,10 @@ public partial class YtmLoginWindow : Window
             if (signedIn)
             {
                 SaveBtn.IsEnabled = true;
-                Status.Text = "Đã phát hiện phiên đăng nhập — bấm Lưu.";
+                Status.Text = "Đã sẵn sàng — bấm Lưu.";
+                StatusDot.Fill = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3B, 0xC8, 0x7E));
             }
-            else Status.Text = "Chưa đăng nhập. Hãy đăng nhập trong trang bên dưới.";
+            else Status.Text = "Chưa đăng nhập — hoàn tất trong trang bên dưới.";
         }
         catch { }
     }

@@ -58,7 +58,7 @@ public static class ModuleManager
         {
             case "clipboard": if (on) ClipboardMonitor.Start(); else ClipboardMonitor.Stop(); break;
             case "music": if (on) MusicMonitor.Start(); else { MusicMonitor.Stop(); MusicPlayer.Stop(); } break;
-            case "notifications": NotifyWatcher.SetEnabled(on && Settings.Bool("notif_capture", false)); break;
+            case "notifications": NotifyWatcher.SetEnabled(on && Settings.Bool("notif_capture", true)); break;
             case "productivity": if (on) { ProdScheduler.Start(); ReminderScheduler.Start(); } else { ProdScheduler.Stop(); ReminderScheduler.Stop(); } break;
             // system / hardware-hud / screen-tools / file-shelf are on-demand (no polling service to stop)
         }
@@ -70,7 +70,7 @@ public static class ModuleManager
         Reload();
         if (IsEnabled("clipboard")) ClipboardMonitor.Start();
         if (IsEnabled("music")) MusicMonitor.Start();
-        NotifyWatcher.SetEnabled(IsEnabled("notifications") && Settings.Bool("notif_capture", false));
+        NotifyWatcher.SetEnabled(IsEnabled("notifications") && Settings.Bool("notif_capture", true));
         if (IsEnabled("productivity")) { ProdScheduler.Start(); ReminderScheduler.Start(); }
     }
 }
