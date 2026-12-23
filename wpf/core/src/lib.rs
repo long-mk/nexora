@@ -284,7 +284,8 @@ mod tests {
         let p = nexora_version();
         assert!(!p.is_null());
         let s = unsafe { CStr::from_ptr(p) }.to_str().unwrap();
-        assert!(s.contains("core"));
+        assert!(!s.is_empty());
+        assert!(s.chars().next().unwrap().is_ascii_digit(), "version should start with a digit: {s}");
     }
 
     #[test]
