@@ -812,12 +812,13 @@ public partial class IslandWindow : Window
         string title = "", artist = "", status = "";
         bool playing = false;
         bool internalSrc = false;
-        if (!string.IsNullOrEmpty(MusicPlayer.CurrentName))
+        if (MusicPlayer.UsingYouTube || !string.IsNullOrEmpty(MusicPlayer.CurrentName))
         {
-            title = MusicPlayer.CurrentName;
+            title = MusicPlayer.Title; artist = MusicPlayer.Artist;
             playing = MusicPlayer.IsPlaying;
             internalSrc = true;
-            status = playing ? "NEXORA · đang phát" : "NEXORA · tạm dừng";
+            status = playing ? (MusicPlayer.UsingYouTube ? "YouTube Music · đang phát" : "NEXORA · đang phát")
+                             : (MusicPlayer.UsingYouTube ? "YouTube Music · tạm dừng" : "NEXORA · tạm dừng");
         }
         else
         {
@@ -834,12 +835,9 @@ public partial class IslandWindow : Window
         if (IsVertical)
         {
             // Side dock: stack vertically to fit the narrow bar.
-            var artV = new Border
-            {
-                Width = 64, Height = 64, CornerRadius = new CornerRadius(10), Background = AccentB,
-                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 8),
-                Child = new TextBlock { Text = "\uEC4F", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 26, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
-            };
+            var artV = BuildArt(64, 10, 26);
+            artV.HorizontalAlignment = HorizontalAlignment.Center;
+            artV.Margin = new Thickness(0, 2, 0, 8);
             SectionBody.Children.Add(artV);
             SectionBody.Children.Add(new TextBlock { Text = title, Foreground = FgB, FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 180 });
             if (!string.IsNullOrEmpty(artist))
@@ -852,12 +850,8 @@ public partial class IslandWindow : Window
         else
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var art = new Border
-            {
-                Width = 44, Height = 44, CornerRadius = new CornerRadius(8),
-                Background = AccentB, Margin = new Thickness(0, 0, 10, 0),
-                Child = new TextBlock { Text = "\uEC4F", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 20, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
-            };
+            var art = BuildArt(44, 8, 20);
+            art.Margin = new Thickness(0, 0, 10, 0);
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 190 };
             info.Children.Add(new TextBlock { Text = title, Foreground = FgB, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             if (!string.IsNullOrEmpty(artist))
@@ -887,6 +881,22 @@ public partial class IslandWindow : Window
         {
             AddLine("Nguồn ngoài", 10, true);
         }
+    }
+
+    /// Rounded album-art tile; falls back to a music-note glyph when there is no real cover.
+    private Border BuildArt(double size, double radius, double glyphSize)
+    {
+        var b = new Border
+        {
+            Width = size, Height = size, CornerRadius = new CornerRadius(radius),
+            ClipToBounds = true, Background = AccentB,
+        };
+        var art = MusicPlayer.Art;
+        if (art is not null)
+            b.Background = new ImageBrush(art) { Stretch = Stretch.UniformToFill };
+        else
+            b.Child = new TextBlock { Text = "\uEC4F", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = glyphSize, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        return b;
     }
 
     /// Copy a clipboard entry back to the OS clipboard and flash a check on the button.

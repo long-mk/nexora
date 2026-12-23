@@ -18,6 +18,11 @@
     <Content Include="app.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Album art + audio tags via the Windows Shell property system (MIT, OS-backed, no GPL). -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft-WindowsAPICodePack-Shell" Version="1.1.5" />
+  </ItemGroup>
+
   <!-- WinForms/Drawing are used only via explicit aliases; drop their SDK global usings
        so WPF types (Application, Brush, Button, MouseEventArgs) stay unambiguous. -->
   <ItemGroup>

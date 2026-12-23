@@ -257,8 +257,16 @@
                     <StackPanel>
                         <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="20">
                             <StackPanel>
-                                <TextBlock x:Name="MNowTitle" Text="Chưa phát gì" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock x:Name="MStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <Border x:Name="MArtBox" Width="96" Height="96" CornerRadius="10" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Margin="0,0,16,0">
+                                        <Image x:Name="MArt" Stretch="UniformToFill" Visibility="Collapsed"/>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="MNowTitle" Text="Chưa phát gì" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                                        <TextBlock x:Name="MNowArtist" Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                                        <TextBlock x:Name="MStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </StackPanel>
                                 <Grid Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -278,6 +286,19 @@
                                     <TextBlock Text="Âm lượng" Foreground="{DynamicResource MutedBrush}" FontSize="12" VerticalAlignment="Center" Margin="16,0,6,0"/>
                                     <Slider x:Name="MVol" Width="120" Minimum="0" Maximum="1" Value="0.8" VerticalAlignment="Center" ValueChanged="MVol_Changed"/>
                                 </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,14,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Tìm trên YouTube Music" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <TextBox x:Name="MSearch" Width="300" KeyDown="MSearch_KeyDown" VerticalAlignment="Center"/>
+                                    <Button x:Name="MSearchGo" Content="Tìm" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="MSearchGo_Click"/>
+                                    <Button Content="🏠 Trang chủ" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MHome_Click"/>
+                                    <Button Content="📻 Radio" Style="{StaticResource GhostBtn}" Margin="6,0,0,0" Click="MRadio_Click"/>
+                                    <TextBlock x:Name="MSearchStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                </StackPanel>
+                                <ListBox x:Name="MYtList" Height="240" Margin="0,10,0,0" Background="Transparent" Foreground="{DynamicResource FgBrush}" BorderThickness="0" MouseDoubleClick="MYtList_Double"/>
                             </StackPanel>
                         </Border>
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">

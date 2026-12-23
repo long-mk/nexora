@@ -691,9 +691,14 @@ public partial class DashboardWindow : Window
     {
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            string cur = MusicPlayer.CurrentName;
+            string cur = MusicPlayer.Title;
             MNowTitle.Text = string.IsNullOrEmpty(cur) ? "Chưa phát gì" : cur;
-            MStatus.Text = MusicPlayer.IsPlaying ? "Đang phát" : (MusicPlayer.CurrentPath is null ? "" : "Tạm dừng");
+            MNowArtist.Text = MusicPlayer.Artist;
+            MNowArtist.Visibility = string.IsNullOrEmpty(MusicPlayer.Artist) ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            if (MusicPlayer.Art is { } art) { MArt.Source = art; MArt.Visibility = System.Windows.Visibility.Visible; }
+            else { MArt.Source = null; MArt.Visibility = System.Windows.Visibility.Collapsed; }
+            bool noSource = !MusicPlayer.UsingYouTube && MusicPlayer.CurrentPath is null;
+            MStatus.Text = MusicPlayer.IsPlaying ? (MusicPlayer.UsingYouTube ? "Đang phát · YouTube Music" : "Đang phát") : (noSource ? "" : "Tạm dừng");
             MPlayBtn.Content = MusicPlayer.IsPlaying ? "⏸" : "▶";
             var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
             if (!_seekDragging)
@@ -740,6 +745,68 @@ public partial class DashboardWindow : Window
         }
     }
     private void MScan(object sender, RoutedEventArgs e) { MusicPlayer.Scan(MusicPlayer.DefaultDir); RefreshLists(); }
+
+    // --- YouTube Music search ---
+    private async void MSearchGo_Click(object sender, RoutedEventArgs e) => await DoYtSearch();
+    private async void MSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter) await DoYtSearch();
+    }
+    private async System.Threading.Tasks.Task DoYtSearch()
+    {
+        string q = MSearch.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(q)) return;
+        MSearchGo.IsEnabled = false; MSearchStatus.Text = "Đang tìm…";
+        try
+        {
+            var results = await YtmClient.SearchAsync(q);
+            MusicPlayer.SetYouTubeResults(results);
+            MYtList.ItemsSource = results.ConvertAll(YtLabel);
+            MSearchStatus.Text = results.Count > 0 ? $"{results.Count} kết quả · nhấp đúp để phát" : "Không tìm thấy";
+        }
+        catch { MSearchStatus.Text = "Lỗi tìm kiếm (kiểm tra mạng)"; }
+        finally { MSearchGo.IsEnabled = true; }
+    }
+    private void MYtList_Double(object sender, MouseButtonEventArgs e)
+    {
+        if (MYtList.SelectedIndex >= 0) MusicPlayer.PlayYt(MYtList.SelectedIndex);
+    }
+
+    private static string YtLabel(YtmSong s) => $"{s.Title} — {s.Artist}   ({s.Duration})";
+
+    private async void MHome_Click(object sender, RoutedEventArgs e)
+    {
+        MSearchStatus.Text = "Đang tải trang chủ…";
+        try
+        {
+            var shelves = await YtmClient.BrowseHomeAsync();
+            var flat = new List<YtmSong>();
+            foreach (var sh in shelves) flat.AddRange(sh.Songs);
+            MusicPlayer.SetYouTubeResults(flat);
+            MYtList.ItemsSource = flat.ConvertAll(YtLabel);
+            MSearchStatus.Text = flat.Count > 0 ? $"Trang chủ · {flat.Count} bài · nhấp đúp để phát" : "Trang chủ trống";
+        }
+        catch { MSearchStatus.Text = "Không tải được trang chủ"; }
+    }
+
+    private async void MRadio_Click(object sender, RoutedEventArgs e)
+    {
+        string seed = MusicPlayer.YtCurrent?.VideoId
+            ?? (MYtList.SelectedIndex >= 0 ? MusicPlayer.YtResults[MYtList.SelectedIndex].VideoId : null);
+        if (string.IsNullOrEmpty(seed)) { MSearchStatus.Text = "Chọn/bật một bài trước để mở Radio"; return; }
+        MSearchStatus.Text = "Đang dựng Radio…";
+        try
+        {
+            var radio = await YtmClient.RadioAsync(seed);
+            if (radio.Count == 0) { MSearchStatus.Text = "Radio trống"; return; }
+            int at = radio.FindIndex(s => s.VideoId == seed);
+            MusicPlayer.SetYouTubeResults(radio);
+            MYtList.ItemsSource = radio.ConvertAll(YtLabel);
+            MusicPlayer.PlayYt(at >= 0 ? at : 0);
+            MSearchStatus.Text = $"Radio · {radio.Count} bài";
+        }
+        catch { MSearchStatus.Text = "Lỗi Radio"; }
+    }
     private void MPlaylist_Double(object sender, MouseButtonEventArgs e) { if (MPlaylist.SelectedIndex >= 0) MusicPlayer.PlayIndex(MPlaylist.SelectedIndex); }
     private void MHistory_Double(object sender, MouseButtonEventArgs e)
     {
