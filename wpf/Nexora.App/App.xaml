@@ -11,7 +11,7 @@
         <SolidColorBrush x:Key="AccentBrush" Color="#FFFF6A00"/>
         <SolidColorBrush x:Key="BorderBrush" Color="#33FFFFFF"/>
         <SolidColorBrush x:Key="PillBrush" Color="#F20C0D10"/>
-        <SolidColorBrush x:Key="NavSelBrush" Color="#33FF6A00"/>
+        <SolidColorBrush x:Key="NavSelBrush" Color="#1EFFFFFF"/>
 
         <Style x:Key="NavBtn" TargetType="Button">
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
@@ -37,6 +37,27 @@
                                 <Setter TargetName="b" Property="Background" Value="#1AFFFFFF"/>
                                 <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
                             </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PrimaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.9"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.8"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>

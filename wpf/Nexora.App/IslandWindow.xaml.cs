@@ -830,7 +830,31 @@ public partial class IslandWindow : Window
             }
         }
 
-        if (string.IsNullOrEmpty(title)) { AddLine("Không có gì đang phát", 12, true); return; }
+        if (string.IsNullOrEmpty(title))
+        {
+            if (YtmClient.Session is not { HasAuth: true })
+            {
+                var login = new Button
+                {
+                    Style = (Style)Resources["PillCardBtn"],
+                    Content = "🔒  Đăng nhập YouTube Music",
+                    Foreground = FgB, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Margin = new Thickness(0, 2, 0, 2), Padding = new Thickness(10, 8, 10, 8),
+                };
+                login.Click += (_, _) =>
+                {
+                    try
+                    {
+                        var w = new YtmLoginWindow { Owner = this };
+                        if (w.ShowDialog() == true) { RenderSection(); }
+                    }
+                    catch { }
+                };
+                SectionBody.Children.Add(login);
+                return;
+            }
+            AddLine("Không có gì đang phát", 12, true); return;
+        }
 
         if (IsVertical)
         {

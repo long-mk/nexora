@@ -2,21 +2,28 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 
 namespace Nexora.App;
 
-/// Local music player built on WPF's MediaPlayer (no native deps). Scans a folder, plays with
-/// queue/seek/volume/repeat, records history + favorites in the Rust core. Artwork/tags deferred.
+/// Music playback on NAudio (WASAPI). Handles local files (AudioFileReader) and YouTube Music
+/// streams (MediaFoundationReader over the plain VISIONOS URL). Queue/seek/volume/repeat/shuffle;
+/// history + favorites recorded in the Rust core. Reader + output are built off the UI thread.
 public static class MusicPlayer
 {
-    private static readonly MediaPlayer _player = new();
     private static readonly DispatcherTimer _posTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     public static event Action? Changed;
+
+    private static WasapiOut? _out;
+    private static WaveStream? _reader;
+    private static VolumeSampleProvider? _volume;
+    private static double _vol = 0.8;
+    private static volatile bool _manualStop;   // true while stopping/seeking/switching (suppress end-advance)
+    private static int _gen;                    // playback generation, to drop superseded opens
 
     public static List<string> Playlist { get; private set; } = new();
     public static int Index { get; private set; } = -1;
@@ -26,8 +33,11 @@ public static class MusicPlayer
     private static readonly Random _rng = new();
     public static string? CurrentPath => (Index >= 0 && Index < Playlist.Count) ? Playlist[Index] : null;
     public static string CurrentName => CurrentPath is null ? "" : Path.GetFileNameWithoutExtension(CurrentPath!);
-    public static TimeSpan Position => _player.Position;
-    public static TimeSpan Duration => _player.NaturalDuration.HasTimeSpan ? _player.NaturalDuration.TimeSpan : TimeSpan.Zero;
+
+    public static TimeSpan Position => _reader is { } r && r.WaveFormat.AverageBytesPerSecond > 0
+        ? TimeSpan.FromSeconds(r.Position / (double)r.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero;
+    public static TimeSpan Duration => _reader is { } r && r.Length > 0 && r.WaveFormat.AverageBytesPerSecond > 0
+        ? TimeSpan.FromSeconds(r.Length / (double)r.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero;
 
     // Album art + tags (read async on track change; falls back to the filename until loaded).
     public static TrackMeta Meta { get; private set; } = TrackMeta.Empty;
@@ -35,7 +45,7 @@ public static class MusicPlayer
     public static string Artist => Meta.Artist;
     public static string Album => Meta.Album;
     public static BitmapSource? Art => Meta.Art;
-    private static string? _metaFor; // path the current Meta belongs to
+    private static string? _metaFor;
 
     // YouTube Music source (search results as a queue; streams resolve lazily per pick).
     public static List<YtmSong> YtResults { get; private set; } = new();
@@ -50,10 +60,15 @@ public static class MusicPlayer
 
     static MusicPlayer()
     {
-        _player.MediaOpened += (_, _) => Changed?.Invoke();
-        _player.MediaEnded += (_, _) => { if (Repeat) PlayIndex(Index); else Next(); };
-        _player.MediaFailed += (_, _) => { IsPlaying = false; Changed?.Invoke(); };
-        _posTimer.Tick += (_, _) => Changed?.Invoke();
+        _posTimer.Tick += (_, _) => Raise();
+    }
+
+    /// Raise Changed on the UI thread (subscribers touch WPF visuals).
+    private static void Raise()
+    {
+        var d = System.Windows.Application.Current?.Dispatcher;
+        if (d is null || d.CheckAccess()) Changed?.Invoke();
+        else d.BeginInvoke(() => Changed?.Invoke());
     }
 
     public static int Scan(string dir)
@@ -68,26 +83,69 @@ public static class MusicPlayer
         }
         catch { /* unreadable dir */ }
         Playlist = list;
-        Changed?.Invoke();
+        Raise();
         return list.Count;
+    }
+
+    private static void DisposePlayback()
+    {
+        _manualStop = true;
+        var o = _out; var r = _reader;
+        _out = null; _reader = null; _volume = null;
+        try { if (o is not null) { o.PlaybackStopped -= OnStopped; o.Stop(); o.Dispose(); } } catch { }
+        try { r?.Dispose(); } catch { }
+    }
+
+    /// Open + play a source (http URL or local file) off the UI thread; ignore if superseded.
+    private static void PlaySource(string source, int gen)
+    {
+        DisposePlayback();
+        IsPlaying = false;
+        Raise();
+        Task.Run(() =>
+        {
+            WaveStream reader = source.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? new MediaFoundationReader(source)
+                : new AudioFileReader(source);
+            var vol = new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = (float)_vol };
+            var outp = new WasapiOut();
+            outp.PlaybackStopped += OnStopped;
+            outp.Init(vol);
+            outp.Play();
+            if (gen != _gen) { // superseded while opening
+                try { outp.Stop(); outp.Dispose(); reader.Dispose(); } catch { }
+                return;
+            }
+            _reader = reader; _volume = vol; _out = outp;
+            _manualStop = false;
+            IsPlaying = true;
+            _posTimer.Start();
+            Raise();
+        }).ContinueWith(t => { if (t.IsFaulted && gen == _gen) { IsPlaying = false; Raise(); } },
+            TaskScheduler.Default);
+    }
+
+    private static void OnStopped(object? sender, StoppedEventArgs e)
+    {
+        if (_manualStop) return; // deliberate stop / track switch / seek
+        var d = System.Windows.Application.Current?.Dispatcher;
+        d?.BeginInvoke(() => { if (Repeat) ReplayCurrent(); else Next(); });
     }
 
     public static void PlayIndex(int i)
     {
         if (i < 0 || i >= Playlist.Count) return;
         Index = i;
-        try
-        {
-            _player.Open(new Uri(Playlist[i]));
-            _player.Play();
-            IsPlaying = true;
-            _posTimer.Start();
-            CoreNative.Call("music.history.add", JsonSerializer.Serialize(new { path = Playlist[i] }));
-            CoreNative.Call("app_flags.set", JsonSerializer.Serialize(new { key = "music_resume", value = Playlist[i] }));
-        }
-        catch { IsPlaying = false; }
-        Changed?.Invoke();
+        CoreNative.Call("music.history.add", JsonSerializer.Serialize(new { path = Playlist[i] }));
+        CoreNative.Call("app_flags.set", JsonSerializer.Serialize(new { key = "music_resume", value = Playlist[i] }));
+        PlaySource(Playlist[i], ++_gen);
         LoadMeta(Playlist[i]);
+    }
+
+    private static void ReplayCurrent()
+    {
+        if (UsingYouTube && YtCurrent is { } s) PlayYt(YtIndex);
+        else if (CurrentPath is { } p) PlaySource(p, ++_gen);
     }
 
     /// Read tags + album art off the UI thread; publish only if still on the same track.
@@ -100,28 +158,27 @@ public static class MusicPlayer
             var m = await Task.Run(() => MusicMeta.Read(path));
             if (_metaFor != path) return;
             Meta = m;
-            Changed?.Invoke();
+            Raise();
         }
-        catch { /* metadata is best-effort; keep filename fallback */ }
+        catch { /* best-effort; keep filename fallback */ }
     }
 
     public static void Toggle()
     {
-        if (UsingYouTube)
+        if (_out is null)
         {
-            if (YtIndex < 0) { if (YtResults.Count > 0) PlayYt(0); return; }
-            if (IsPlaying) { _player.Pause(); IsPlaying = false; }
-            else { _player.Play(); IsPlaying = true; _posTimer.Start(); }
-            Changed?.Invoke();
+            if (UsingYouTube) { if (YtResults.Count > 0) PlayYt(YtIndex < 0 ? 0 : YtIndex); }
+            else if (Index < 0) { if (Playlist.Count > 0) PlayIndex(0); else if (YtResults.Count > 0) PlayYt(0); }
+            else PlayIndex(Index);
             return;
         }
-        if (Index < 0) { if (Playlist.Count > 0) PlayIndex(0); return; }
-        if (IsPlaying) { _player.Pause(); IsPlaying = false; }
-        else { _player.Play(); IsPlaying = true; _posTimer.Start(); }
-        Changed?.Invoke();
+        if (IsPlaying) { _out.Pause(); IsPlaying = false; }
+        else { _out.Play(); IsPlaying = true; _posTimer.Start(); }
+        Raise();
     }
 
-    public static void Stop() { _player.Stop(); IsPlaying = false; _posTimer.Stop(); Changed?.Invoke(); }
+    public static void Stop() { DisposePlayback(); IsPlaying = false; _posTimer.Stop(); Raise(); }
+
     public static void Next()
     {
         if (UsingYouTube)
@@ -132,13 +189,10 @@ public static class MusicPlayer
             return;
         }
         if (Playlist.Count == 0) return;
-        if (Shuffle && Playlist.Count > 1)
-        {
-            int n; do { n = _rng.Next(Playlist.Count); } while (n == Index);
-            PlayIndex(n);
-        }
+        if (Shuffle && Playlist.Count > 1) { int n; do { n = _rng.Next(Playlist.Count); } while (n == Index); PlayIndex(n); }
         else PlayIndex((Index + 1 + Playlist.Count) % Playlist.Count);
     }
+
     public static void Prev()
     {
         if (UsingYouTube) { if (YtResults.Count > 0) PlayYt((YtIndex - 1 + YtResults.Count) % YtResults.Count); return; }
@@ -154,33 +208,33 @@ public static class MusicPlayer
         var song = YtResults[i];
         Meta = new TrackMeta(song.Title, song.Artist, song.Album, 0, 0, null);
         _metaFor = "yt:" + song.VideoId;
-        Changed?.Invoke();
+        var token = "yt:" + song.VideoId;
+        Raise();
         try
         {
             var url = await YtmClient.GetAudioUrlAsync(song.VideoId);
             var art = await YtmClient.GetArtAsync(song.ThumbUrl);
-            if (YtIndex != i || _metaFor != "yt:" + song.VideoId) return; // superseded by a newer pick
+            if (YtIndex != i || _metaFor != token) return; // superseded by a newer pick
             Meta = new TrackMeta(song.Title, song.Artist, song.Album, 0, 0, art);
-            if (string.IsNullOrEmpty(url)) { IsPlaying = false; Changed?.Invoke(); return; }
-            _player.Open(new Uri(url));
-            _player.Play();
-            IsPlaying = true;
-            _posTimer.Start();
+            if (string.IsNullOrEmpty(url)) { IsPlaying = false; Raise(); return; }
+            PlaySource(url, ++_gen);
         }
-        catch { IsPlaying = false; }
-        Changed?.Invoke();
+        catch { IsPlaying = false; Raise(); }
     }
 
     /// Replace the YouTube queue with fresh search results and start from the top.
     public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; }
+
+    /// Set a queue from a list of songs and immediately play one of them.
+    public static void PlaySongs(List<YtmSong> songs, int index) { SetYouTubeResults(songs); if (index >= 0 && index < songs.Count) PlayYt(index); }
 
     /// Restore the last-played index (from app_flags) after a folder scan, without auto-playing.
     public static void RestoreResume()
     {
         try
         {
-            using var doc = System.Text.Json.JsonDocument.Parse(CoreNative.Call("app_flags.get"));
-            if (doc.RootElement.TryGetProperty("music_resume", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String)
+            using var doc = JsonDocument.Parse(CoreNative.Call("app_flags.get"));
+            if (doc.RootElement.TryGetProperty("music_resume", out var v) && v.ValueKind == JsonValueKind.String)
             {
                 int i = Playlist.IndexOf(v.GetString()!);
                 if (i >= 0) Index = i;
@@ -188,7 +242,15 @@ public static class MusicPlayer
         }
         catch { }
     }
-    public static void Seek(double seconds) { try { _player.Position = TimeSpan.FromSeconds(Math.Max(0, seconds)); Changed?.Invoke(); } catch { } }
-    public static void SetVolume(double v01) => _player.Volume = Math.Clamp(v01, 0, 1);
-    public static double Volume => _player.Volume;
+
+    public static void Seek(double seconds)
+    {
+        try
+        {
+            if (_reader is { } r) { r.CurrentTime = TimeSpan.FromSeconds(Math.Max(0, seconds)); Raise(); }
+        }
+        catch { }
+    }
+    public static void SetVolume(double v01) { _vol = Math.Clamp(v01, 0, 1); if (_volume is not null) _volume.Volume = (float)_vol; }
+    public static double Volume => _vol;
 }

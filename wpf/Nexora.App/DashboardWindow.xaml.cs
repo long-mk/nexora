@@ -39,9 +39,24 @@ public partial class DashboardWindow : Window
         base.OnSourceInitialized(e);
         try
         {
+            var wa = SystemParameters.WorkArea;
+            MaxHeight = wa.Height; MaxWidth = wa.Width;
+            if (Height > wa.Height - 16) Height = wa.Height - 16;
+            if (Width > wa.Width - 16) Width = wa.Width - 16;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Top = Math.Max(wa.Top, Top);
+        }
+        catch { }
+        try
+        {
             var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
             int dark = 1;
             DwmSetWindowAttribute(h, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            DwmSetWindowAttribute(h, 19, ref dark, sizeof(int)); // pre-2004 immersive-dark value
+            int caption = 0x00141414; // COLORREF 0x00BBGGRR → dark grey (RGB 20,20,20)
+            DwmSetWindowAttribute(h, 35, ref caption, sizeof(int)); // DWMWA_CAPTION_COLOR (forces dark over OS accent)
+            int border = 0x002A2A2A;
+            DwmSetWindowAttribute(h, 34, ref border, sizeof(int)); // DWMWA_BORDER_COLOR
         }
         catch { /* older Windows / non-composited: ignore */ }
     }
@@ -190,39 +205,75 @@ public partial class DashboardWindow : Window
         return JsonDocument.Parse(raw).RootElement.Clone();
     }
 
-    private static Border Card(string title, string value)
+    private static Border Card(string title, string value, double? fraction = null, string? glyph = null)
     {
         var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        content.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), Foreground = Muted, FontSize = 11, FontWeight = FontWeights.SemiBold });
-        content.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+        var sp = new StackPanel();
 
-        var bar = new Border { Width = 4, CornerRadius = new CornerRadius(2), Background = accent, VerticalAlignment = VerticalAlignment.Stretch, Margin = new Thickness(0, 2, 12, 2) };
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(bar, 0); row.Children.Add(bar);
-        Grid.SetColumn(content, 1); row.Children.Add(content);
+        var head = new StackPanel { Orientation = Orientation.Horizontal };
+        if (!string.IsNullOrEmpty(glyph))
+            head.Children.Add(new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 14, Foreground = Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        head.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), Foreground = Muted, FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(head);
 
-        var sheenBg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-        sheenBg.GradientStops.Add(new GradientStop(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF), 0));
-        sheenBg.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.55));
-        var sheen = new Border { CornerRadius = new CornerRadius(14), Background = sheenBg };
-        var inner = new Grid();
-        inner.Children.Add(sheen);
-        inner.Children.Add(row);
+        sp.Children.Add(new TextBlock { Text = value, Foreground = Fg, FontSize = 30, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 10, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
 
-        return new Border
+        if (fraction is double f && f > 0)
+        {
+            f = Math.Clamp(f, 0, 1);
+            var bar = new Grid { Height = 4, Margin = new Thickness(0, 16, 0, 0) };
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(f, GridUnitType.Star) });
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - f, GridUnitType.Star) });
+            var track = new Border { Background = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), CornerRadius = new CornerRadius(2), Height = 4 };
+            Grid.SetColumnSpan(track, 2); bar.Children.Add(track);
+            var fill = new Border { Background = accent, CornerRadius = new CornerRadius(2), Height = 4 };
+            Grid.SetColumn(fill, 0); bar.Children.Add(fill);
+            sp.Children.Add(bar);
+        }
+
+        var card = new Border
         {
             Background = CardBg,
             BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(16),
-            Margin = new Thickness(0, 0, 12, 12),
-            MinWidth = 200,
-            Child = inner,
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(20),
+            Margin = new Thickness(0, 0, 14, 14),
+            MinWidth = 210,
+            Child = sp,
+            RenderTransform = new TranslateTransform(0, 0),
         };
+        card.MouseEnter += (_, _) => card.BeginAnimation(UIElement.RenderTransformProperty,
+            new System.Windows.Media.Animation.DoubleAnimation(-3, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        card.MouseLeave += (_, _) => card.BeginAnimation(UIElement.RenderTransformProperty,
+            new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        return card;
+    }
+
+    // Modern list row: rounded 12, subtle border, hover highlight.
+    private static Border RowShell(UIElement content, bool clickable = false)
+    {
+        var b = new Border
+        {
+            Background = CardBg,
+            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 12, 12, 12),
+            Margin = new Thickness(0, 0, 0, 8),
+            Cursor = clickable ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow,
+            Child = content,
+        };
+        b.MouseEnter += (_, _) => b.Background = new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+        b.MouseLeave += (_, _) => b.Background = CardBg;
+        return b;
+    }
+
+    private static Button IconAct(string glyph, string tip, RoutedEventHandler click)
+    {
+        var b = new Button { Content = glyph, ToolTip = tip, Style = (Style)Application.Current.Resources["IconBtn"], Foreground = Muted };
+        b.Click += click;
+        return b;
     }
 
     private static string FmtUptime(ulong secs)
@@ -237,11 +288,11 @@ public partial class DashboardWindow : Window
         OverviewCards.Children.Clear();
         if (CoreNative.TryGetMetrics(out var m))
         {
-            OverviewCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%"));
-            OverviewCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1}/{m.MemTotal / 1073741824.0:F0} GB"));
-            OverviewCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}%" : "—"));
+            OverviewCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%", m.Cpu / 100.0, "\uE9D9"));
+            OverviewCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1}/{m.MemTotal / 1073741824.0:F0} GB", m.MemTotal > 0 ? (double)m.MemUsed / m.MemTotal : 0, "\uE968"));
+            OverviewCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}%" : "—", m.HasBattery == 1 ? m.BatteryPercent / 100.0 : null, "\uE83F"));
             var n = J("notifications.unread");
-            OverviewCards.Children.Add(Card("Chưa đọc", n.ToString()));
+            OverviewCards.Children.Add(Card("Chưa đọc", n.ToString(), null, "\uE7E7"));
         }
     }
 
@@ -250,10 +301,10 @@ public partial class DashboardWindow : Window
         SystemCards.Children.Clear();
         if (CoreNative.TryGetMetrics(out var m))
         {
-            SystemCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%"));
-            SystemCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1} / {m.MemTotal / 1073741824.0:F1} GB"));
-            SystemCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}% {(m.Charging == 1 ? "⚡" : "")}" : "Không có pin"));
-            SystemCards.Children.Add(Card("Uptime", FmtUptime(m.UptimeSecs)));
+            SystemCards.Children.Add(Card("CPU", $"{m.Cpu:F0}%", m.Cpu / 100.0, "\uE9D9"));
+            SystemCards.Children.Add(Card("RAM", $"{m.MemUsed / 1073741824.0:F1} / {m.MemTotal / 1073741824.0:F1} GB", m.MemTotal > 0 ? (double)m.MemUsed / m.MemTotal : 0, "\uE968"));
+            SystemCards.Children.Add(Card("Battery", m.HasBattery == 1 ? $"{m.BatteryPercent}% {(m.Charging == 1 ? "· sạc" : "")}" : "Không có pin", m.HasBattery == 1 ? m.BatteryPercent / 100.0 : null, "\uE83F"));
+            SystemCards.Children.Add(Card("Uptime", FmtUptime(m.UptimeSecs), null, "\uE917"));
         }
         else SystemCards.Children.Add(Card("System", "unavailable"));
     }
@@ -319,7 +370,7 @@ public partial class DashboardWindow : Window
             bool done = r.GetProperty("done").GetBoolean();
             long at = r.GetProperty("remindAt").GetInt64();
             var dt = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime;
-            var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 6) };
+            var row = RowShell(null);
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -328,13 +379,13 @@ public partial class DashboardWindow : Window
             chk.Click += (_, _) => { CoreNative.Call("reminders.complete", $"{{\"id\":{id}}}"); LoadReminders(); };
             Grid.SetColumn(chk, 0);
             g.Children.Add(chk);
-            var sp = new StackPanel { Margin = new Thickness(10, 0, 0, 0) };
-            sp.Children.Add(new TextBlock { Text = r.GetProperty("body").GetString(), Foreground = Fg, TextDecorations = done ? TextDecorations.Strikethrough : null });
-            sp.Children.Add(new TextBlock { Text = dt.ToString("dd/MM/yyyy HH:mm"), Foreground = Muted, FontSize = 12 });
+            var sp = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock { Text = r.GetProperty("body").GetString(), Foreground = Fg, FontSize = 14, TextWrapping = TextWrapping.Wrap, TextDecorations = done ? TextDecorations.Strikethrough : null, Opacity = done ? 0.6 : 1 });
+            sp.Children.Add(new TextBlock { Text = dt.ToString("'Giao việc' dd/MM/yyyy · HH:mm"), Foreground = Muted, FontSize = 12, Margin = new Thickness(0, 2, 0, 0) });
             Grid.SetColumn(sp, 1);
             g.Children.Add(sp);
-            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn") };
-            del.Click += (_, _) => { CoreNative.Call("reminders.delete", $"{{\"id\":{id}}}"); LoadReminders(); };
+            var del = IconAct("\uE74D", "Xoá", (_, _) => { CoreNative.Call("reminders.delete", $"{{\"id\":{id}}}"); LoadReminders(); });
+            del.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(del, 2);
             g.Children.Add(del);
             row.Child = g;
@@ -363,33 +414,36 @@ public partial class DashboardWindow : Window
         foreach (var n in J("notifications.list", "{\"includeDismissed\":false}").EnumerateArray())
         {
             bool read = n.TryGetProperty("read", out var rp) && rp.ValueKind == JsonValueKind.True;
-            var row = new Border
-            {
-                Background = CardBg,
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(12),
-                Margin = new Thickness(0, 0, 0, 8),
-                Cursor = System.Windows.Input.Cursors.Hand,
-                Opacity = read ? 0.55 : 1.0,
-            };
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = (read ? "" : "● ") + n.GetProperty("title").GetString(), Foreground = Fg, FontWeight = FontWeights.SemiBold });
+            sp.Children.Add(new TextBlock { Text = n.GetProperty("title").GetString(), Foreground = Fg, FontWeight = FontWeights.SemiBold, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis });
             if (n.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String)
-                sp.Children.Add(new TextBlock { Text = body.GetString(), Foreground = Muted, FontSize = 12 });
+                sp.Children.Add(new TextBlock { Text = body.GetString(), Foreground = Muted, FontSize = 12, Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(sp, 0);
             g.Children.Add(sp);
             long id = n.GetProperty("id").GetInt64();
-            var del = new Button { Content = "Bỏ qua", Style = (Style)FindResource("GhostBtn") };
-            del.Click += (_, _) => { CoreNative.Call("notifications.dismiss", $"{{\"id\":{id}}}"); LoadNotif(); };
+            var del = IconAct("\uE711", "Bỏ qua", (_, _) => { CoreNative.Call("notifications.dismiss", $"{{\"id\":{id}}}"); LoadNotif(); });
+            del.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(del, 1);
             g.Children.Add(del);
-            row.Child = g;
+            var row = RowShell(g, clickable: !read);
+            row.Opacity = read ? 0.55 : 1.0;
+            // unread accent dot on the left edge
+            if (!read)
+            {
+                var gridWrap = new Grid();
+                gridWrap.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                gridWrap.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var dot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(4), Background = (Brush)Application.Current.Resources["AccentBrush"], VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+                Grid.SetColumn(dot, 0); gridWrap.Children.Add(dot);
+                Grid.SetColumn(row, 1); gridWrap.Children.Add(row);
+                NotifList.Items.Add(gridWrap);
+            }
+            else NotifList.Items.Add(row);
             long mid = id; bool mread = read;
             if (!mread) row.MouseLeftButtonUp += (_, _) => { CoreNative.Call("notifications.markRead", $"{{\"id\":{mid}}}"); LoadNotif(); };
-            NotifList.Items.Add(row);
         }
         if (NotifList.Items.Count == 0)
             NotifList.Items.Add(new TextBlock { Text = "Không có thông báo nào.", Foreground = Muted, Margin = new Thickness(0, 4, 0, 0) });
@@ -412,14 +466,16 @@ public partial class DashboardWindow : Window
         {
             long id = t.GetProperty("id").GetInt64();
             bool done = t.GetProperty("done").GetBoolean();
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-            var chk = new CheckBox { Content = t.GetProperty("title").GetString(), Foreground = Fg, IsChecked = done, VerticalAlignment = VerticalAlignment.Center };
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var chk = new CheckBox { Content = t.GetProperty("title").GetString(), Foreground = Fg, IsChecked = done, VerticalAlignment = VerticalAlignment.Center, FontSize = 14 };
             chk.Click += (_, _) => { CoreNative.Call("tasks.toggle", $"{{\"id\":{id}}}"); LoadProd(); };
-            var del = new Button { Content = "✕", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(8, 0, 0, 0) };
-            del.Click += (_, _) => { CoreNative.Call("tasks.delete", $"{{\"id\":{id}}}"); LoadProd(); };
-            row.Children.Add(chk);
-            row.Children.Add(del);
-            TaskList.Items.Add(row);
+            Grid.SetColumn(chk, 0); g.Children.Add(chk);
+            var del = IconAct("\uE74D", "Xoá", (_, _) => { CoreNative.Call("tasks.delete", $"{{\"id\":{id}}}"); LoadProd(); });
+            del.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(del, 1); g.Children.Add(del);
+            TaskList.Items.Add(RowShell(g));
         }
 
         NoteList.Items.Clear();
@@ -427,23 +483,17 @@ public partial class DashboardWindow : Window
         {
             long id = nt.GetProperty("id").GetInt64();
             bool pinned = nt.GetProperty("pinned").GetBoolean();
-            var row = new Border { Background = CardBg, CornerRadius = new CornerRadius(8), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 6) };
             var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = (pinned ? "📌 " : "") + nt.GetProperty("body").GetString(), Foreground = Fg, TextWrapping = TextWrapping.Wrap });
-            var ops = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-            var pin = new Button { Content = pinned ? "Bỏ ghim" : "Ghim", Style = (Style)FindResource("GhostBtn") };
-            pin.Click += (_, _) => { CoreNative.Call("notes.pin", $"{{\"id\":{id}}}"); LoadProd(); };
-            var edit = new Button { Content = "Sửa", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
-            string nbody = nt.GetProperty("body").GetString() ?? "";
-            edit.Click += (_, _) => { NoteInput.Text = nbody; _editNoteId = id; NoteInput.Focus(); };
-            ops.Children.Add(pin);
-            ops.Children.Add(edit);
-            var del = new Button { Content = "Xoá", Style = (Style)FindResource("GhostBtn"), Margin = new Thickness(6, 0, 0, 0) };
-            del.Click += (_, _) => { CoreNative.Call("notes.delete", $"{{\"id\":{id}}}"); LoadProd(); };
-            ops.Children.Add(del);
+            sp.Children.Add(new TextBlock { Text = nt.GetProperty("body").GetString(), Foreground = Fg, TextWrapping = TextWrapping.Wrap, FontSize = 13.5 });
+            if (pinned)
+                sp.Children.Insert(0, new TextBlock { Text = "\uE718", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Foreground = (Brush)Application.Current.Resources["AccentBrush"], Margin = new Thickness(0, 0, 0, 4) });
+            var ops = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            var pin = IconAct(pinned ? "\uE77A" : "\uE718", pinned ? "Bỏ ghim" : "Ghim", (_, _) => { CoreNative.Call("notes.pin", $"{{\"id\":{id}}}"); LoadProd(); });
+            var edit = IconAct("\uE70F", "Sửa", (_, _) => { NoteInput.Text = nt.GetProperty("body").GetString() ?? ""; _editNoteId = id; NoteInput.Focus(); });
+            var del = IconAct("\uE74D", "Xoá", (_, _) => { CoreNative.Call("notes.delete", $"{{\"id\":{id}}}"); LoadProd(); });
+            ops.Children.Add(pin); ops.Children.Add(edit); ops.Children.Add(del);
             sp.Children.Add(ops);
-            row.Child = sp;
-            NoteList.Items.Add(row);
+            NoteList.Items.Add(RowShell(sp));
         }
     }
 
@@ -665,28 +715,307 @@ public partial class DashboardWindow : Window
 
     private bool _musicSubscribed;
     private bool _seekDragging;
+    private List<YtmSong> _allShown = new();   // flat list backing the currently visible cards
+    private bool _homeLoaded;
+    private bool _entered;                      // gate passed (signed in or guest)
 
     private void LoadMusic()
     {
         if (!_musicSubscribed) { _musicSubscribed = true; MusicPlayer.Changed += UpdateMusicUi; }
-        MMusicDir.Text = MusicPlayer.DefaultDir;
-        if (MusicPlayer.Playlist.Count == 0) { MusicPlayer.Scan(MusicPlayer.DefaultDir); MusicPlayer.RestoreResume(); }
-        RefreshLists();
-        UpdateFav();
+        UpdateLoginBtn();
+        ApplyGate();
+        if (_entered && !_homeLoaded) _ = LoadHome();
         UpdateMusicUi();
     }
 
-    private void RefreshLists()
+    // Show the login gate until the user signs in or chooses guest.
+    private void ApplyGate()
     {
-        MPlaylist.ItemsSource = MusicPlayer.Playlist.ConvertAll(System.IO.Path.GetFileNameWithoutExtension);
-        var hist = new List<string>();
-        foreach (var h in J("music.history.list").EnumerateArray()) hist.Add(h.GetString() ?? "");
-        MHistory.ItemsSource = hist;
+        bool signedIn = YtmClient.Session is { HasAuth: true };
+        if (signedIn) _entered = true;
+        MusicGate.Visibility = _entered ? Visibility.Collapsed : Visibility.Visible;
     }
+    private void MGuest_Click(object sender, RoutedEventArgs e) { _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đang ở chế độ không đăng nhập — một số gợi ý cá nhân cần đăng nhập."); }
+    private void MRefresh_Click(object sender, RoutedEventArgs e) { _homeLoaded = false; _ = LoadHome(); }
 
     private static string FmtTs(TimeSpan t) =>
         t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
 
+    private void SetStatus(string s) => MSearchStatus.Text = s;
+
+    // ---------------- tabs ----------------
+    private void Tab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (HomePanel is null) return;
+        ShowPanel((string)((RadioButton)sender).Tag);
+    }
+    private void ShowPanel(string tag)
+    {
+        var target = tag switch { "search" => SearchPanel, "library" => LibraryPanel, _ => (Panel)HomePanel };
+        foreach (var p in new Panel[] { HomePanel, SearchPanel, LibraryPanel })
+        {
+            if (ReferenceEquals(p, target)) { p.Visibility = Visibility.Visible; Fade(p, 1); }
+            else { p.Opacity = 0; p.Visibility = Visibility.Collapsed; }
+        }
+    }
+    private static void Fade(FrameworkElement el, double to)
+        => el.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(240)));
+
+    // ---------------- song cards ----------------
+    private Border BuildCard(YtmSong s)
+    {
+        var card = new Border { Style = (Style)PageMusic.Resources["MusicCard"], RenderTransform = new ScaleTransform(1, 1) };
+        var sp = new StackPanel();
+
+        var imgBox = new Grid { Height = 184 };
+        var art = new Border { Width = 184, Height = 184, CornerRadius = new CornerRadius(14), ClipToBounds = true, Background = (Brush)FindResource("CardBrush") };
+        art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 184, 184), 14, 14);
+        if (!string.IsNullOrEmpty(s.ThumbUrl))
+        {
+            var bi = new BitmapImage();
+            bi.BeginInit(); bi.UriSource = new Uri(s.ThumbUrl); bi.DecodePixelWidth = 300; bi.EndInit();   // async load, like v2
+            art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill };
+        }
+        imgBox.Children.Add(art);
+
+        // floating play button, revealed on hover
+        var play = new Border
+        {
+            Width = 42, Height = 42, CornerRadius = new CornerRadius(21),
+            Background = (Brush)FindResource("AccentBrush"),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 12, 12), Opacity = 0, IsHitTestVisible = false,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, BlurRadius = 16, ShadowDepth = 4, Opacity = 0.55 },
+            Child = new TextBlock { Text = "\uE768", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 17, Foreground = System.Windows.Media.Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        imgBox.Children.Add(play);
+        card.MouseEnter += (_, _) => play.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(160)));
+        card.MouseLeave += (_, _) => play.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
+        sp.Children.Add(imgBox);
+
+        sp.Children.Add(new TextBlock { Text = s.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
+        sp.Children.Add(new TextBlock { Text = s.Artist, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        card.Child = sp;
+        card.MouseLeftButtonUp += (_, _) => PlayShown(s);
+        return card;
+    }
+    private void PlayShown(YtmSong s)
+    {
+        int idx = _allShown.IndexOf(s);
+        MusicPlayer.PlaySongs(idx >= 0 ? _allShown : new List<YtmSong> { s }, idx >= 0 ? idx : 0);
+        SetStatus($"{s.Title} — đang mở…");
+    }
+
+    private void RenderSongs(Panel into, List<YtmSong> songs)
+    {
+        into.Children.Clear();
+        _allShown = songs;
+        var row = new WrapPanel();
+        foreach (var s in songs) row.Children.Add(BuildCard(s));
+        into.Children.Add(row);
+    }
+
+    // ---------------- home (Aeri-style: chips + song list + playlist cards) ----------------
+    private async Task LoadHome(string? chipParams = null)
+    {
+        _homeLoaded = true;
+        ShowPanel("home");
+        SetStatus("Đang tải trang chủ…");
+        try
+        {
+            var home = await YtmClient.HomeAsync(chipParams);
+            HomePanel.Children.Clear();
+            _allShown.Clear();
+
+            if (home.Chips.Count > 0)
+            {
+                var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+                foreach (var c in home.Chips.Take(12)) chips.Children.Add(BuildChip(c));
+                HomePanel.Children.Add(chips);
+            }
+
+            var songs = home.Shelves.SelectMany(s => s.Songs).Take(24).ToList();
+            if (songs.Count > 0)
+            {
+                HomePanel.Children.Add(SectionHeader("Song mixes"));
+                _allShown.AddRange(songs);
+                var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+                foreach (var s in songs) grid.Children.Add(BuildSongRow(s));
+                HomePanel.Children.Add(grid);
+            }
+
+            if (home.Playlists.Count > 0)
+            {
+                HomePanel.Children.Add(SectionHeader("Dành cho bạn"));
+                var row = new WrapPanel();
+                foreach (var pl in home.Playlists.Take(12)) row.Children.Add(BuildPlaylistCard(pl));
+                HomePanel.Children.Add(row);
+            }
+
+            SetStatus(songs.Count + home.Playlists.Count > 0 ? "Trang chủ · bấm để phát" : "Trang chủ trống");
+        }
+        catch { SetStatus("Không tải được trang chủ"); }
+    }
+
+    private static TextBlock SectionHeader(string t) => new() { Text = t, FontSize = 22, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResourceStatic("FgBrush"), Margin = new Thickness(0, 20, 0, 12) };
+    private static Brush FindResourceStatic(string k) => (Brush)System.Windows.Application.Current.FindResource(k);
+
+    private Button BuildChip(YtmChip c)
+    {
+        var b = new Button { Content = c.Title, Margin = new Thickness(0, 0, 8, 8), Cursor = Cursors.Hand, FontWeight = FontWeights.SemiBold };
+        b.Style = (Style)PageMusic.Resources["ChipBtn"];
+        b.Click += (_, _) => _ = LoadHome(string.IsNullOrEmpty(c.Params) ? null : c.Params);
+        return b;
+    }
+
+    private Border BuildSongRow(YtmSong s)
+    {
+        var g = new Grid { Margin = new Thickness(0, 4, 16, 4) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var art = new Border { Width = 48, Height = 48, CornerRadius = new CornerRadius(8), ClipToBounds = true, Background = (Brush)FindResource("CardBrush") };
+        art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 48, 48), 8, 8);
+        if (!string.IsNullOrEmpty(s.ThumbUrl))
+        { var bi = new BitmapImage(); bi.BeginInit(); bi.UriSource = new Uri(s.ThumbUrl); bi.DecodePixelWidth = 120; bi.EndInit(); art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill }; }
+        Grid.SetColumn(art, 0); g.Children.Add(art);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) };
+        info.Children.Add(new TextBlock { Text = s.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = s.Artist, FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+        Grid.SetColumn(info, 1); g.Children.Add(info);
+
+        var dur = new TextBlock { Text = s.Duration, Foreground = (Brush)FindResource("MutedBrush"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(dur, 2); g.Children.Add(dur);
+
+        var row = new Border { Child = g, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 6, 12, 6), Cursor = Cursors.Hand, Background = System.Windows.Media.Brushes.Transparent };
+        row.MouseEnter += (_, _) => row.Background = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        row.MouseLeave += (_, _) => row.Background = System.Windows.Media.Brushes.Transparent;
+        row.MouseLeftButtonUp += (_, _) => PlayShown(s);
+        return row;
+    }
+
+    private Border BuildPlaylistCard(YtmPlaylist pl)
+    {
+        var card = new Border { Width = 184, Margin = new Thickness(0, 0, 18, 20), Cursor = Cursors.Hand, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
+        var sp = new StackPanel();
+        var art = new Border { Width = 184, Height = 184, CornerRadius = new CornerRadius(14), ClipToBounds = true, Background = (Brush)FindResource("CardBrush") };
+        art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 184, 184), 14, 14);
+        if (!string.IsNullOrEmpty(pl.ThumbUrl))
+        { var bi = new BitmapImage(); bi.BeginInit(); bi.UriSource = new Uri(pl.ThumbUrl); bi.DecodePixelWidth = 300; bi.EndInit(); art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill }; }
+        sp.Children.Add(art);
+        sp.Children.Add(new TextBlock { Text = pl.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrEmpty(pl.Subtitle)) sp.Children.Add(new TextBlock { Text = pl.Subtitle, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        card.Child = sp;
+        card.MouseEnter += (_, _) => card.BeginAnimation(RenderTransformProperty, null);
+        card.MouseLeftButtonUp += async (_, _) =>
+        {
+            SetStatus($"Đang mở “{pl.Title}”…");
+            try
+            {
+                var songs = await YtmClient.PlaylistSongsAsync(pl.BrowseId, pl.Params);
+                if (songs.Count > 0) { RenderSongs(SearchPanel, songs); ShowPanel("search"); SetStatus($"{pl.Title} · {songs.Count} bài"); MusicPlayer.PlaySongs(songs, 0); }
+                else SetStatus("Danh sách trống");
+            }
+            catch { SetStatus("Không mở được danh sách"); }
+        };
+        return card;
+    }
+
+    // ---------------- search ----------------
+    private async void MSearch_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) await DoYtSearch(); }
+    private void MSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (SearchPh is not null) SearchPh.Visibility = string.IsNullOrEmpty(MSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private async Task DoYtSearch()
+    {
+        string q = MSearch.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(q)) return;
+        ShowPanel("search");
+        SetStatus("Đang tìm…");
+        try
+        {
+            var results = await YtmClient.SearchAsync(q);
+            RenderSongs(SearchPanel, results);
+            SetStatus(results.Count > 0 ? $"{results.Count} kết quả · bấm thẻ để phát" : "Không tìm thấy");
+        }
+        catch { SetStatus("Lỗi tìm kiếm (kiểm tra mạng)"); }
+    }
+
+    // ---------------- radio / library ----------------
+    private async void MRadio_Click(object sender, RoutedEventArgs e)
+    {
+        string seed = MusicPlayer.YtCurrent?.VideoId ?? _allShown[0]?.VideoId;
+        if (string.IsNullOrEmpty(seed)) { SetStatus("Chọn/bật một bài trước để mở Radio"); return; }
+        ShowPanel("library");
+        SetStatus("Đang dựng Radio…");
+        try
+        {
+            var radio = await YtmClient.RadioAsync(seed);
+            if (radio.Count == 0) { SetStatus("Radio trống"); return; }
+            int at = radio.FindIndex(s => s.VideoId == seed);
+            RenderSongs(LibraryResults, radio);
+            MusicPlayer.PlaySongs(radio, at >= 0 ? at : 0);
+            SetStatus($"Radio · {radio.Count} bài");
+        }
+        catch { SetStatus("Lỗi Radio"); }
+    }
+
+    private async void MLiked_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.LikedAsync(), "Yêu thích");
+    private async void MHistory2_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.HistoryAsync(), "Lịch sử");
+    private async Task LoadPersonal(Func<Task<List<YtmSong>>> f, string label)
+    {
+        if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy Đăng nhập Google trước"); return; }
+        ShowPanel("library");
+        SetStatus("Đang tải " + label + "…");
+        try
+        {
+            var list = await f();
+            RenderSongs(LibraryResults, list);
+            SetStatus(list.Count > 0 ? $"{label} · {list.Count} bài · bấm thẻ để phát" : $"{label} trống");
+        }
+        catch { SetStatus("Không tải được " + label); }
+    }
+
+    private void UpdateLoginBtn()
+    {
+        if (MLoginBtn is null) return;
+        MLoginBtn.Content = YtmClient.Session is { HasAuth: true } ? "🔓  Đã đăng nhập" : "🔓  Đăng nhập Google";
+    }
+    private void MLogin_Click(object sender, RoutedEventArgs e)
+    {
+        var w = new YtmLoginWindow { Owner = this };
+        if (w.ShowDialog() == true) { UpdateLoginBtn(); _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đã đăng nhập."); }
+    }
+
+    // ---------------- queue panel ----------------
+    private void MQueueToggle_Click(object sender, RoutedEventArgs e)
+    {
+        QueuePanel.Visibility = QueuePanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (QueuePanel.Visibility == Visibility.Visible) RenderQueue();
+    }
+    private void RenderQueue()
+    {
+        QueueList.Items.Clear();
+        var list = MusicPlayer.YtResults;
+        for (int i = 0; i < list.Count; i++)
+        {
+            bool cur = i == MusicPlayer.YtIndex;
+            var b = new Border
+            {
+                Background = cur ? (Brush)FindResource("AccentBrush") : System.Windows.Media.Brushes.Transparent,
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(10, 0, 10, 6), Cursor = Cursors.Hand,
+                Child = new TextBlock { Text = $"{list[i].Title} — {list[i].Artist}", FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = cur ? System.Windows.Media.Brushes.White : (Brush)FindResource("FgBrush") },
+            };
+            int idx = i;
+            b.MouseLeftButtonUp += (_, _) => MusicPlayer.PlayYt(idx);
+            QueueList.Items.Add(b);
+        }
+    }
+
+    // ---------------- now-playing sync ----------------
     private void UpdateMusicUi()
     {
         Dispatcher.BeginInvoke(new Action(() =>
@@ -694,158 +1023,59 @@ public partial class DashboardWindow : Window
             string cur = MusicPlayer.Title;
             MNowTitle.Text = string.IsNullOrEmpty(cur) ? "Chưa phát gì" : cur;
             MNowArtist.Text = MusicPlayer.Artist;
-            MNowArtist.Visibility = string.IsNullOrEmpty(MusicPlayer.Artist) ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            if (MusicPlayer.Art is { } art) { MArt.Source = art; MArt.Visibility = System.Windows.Visibility.Visible; }
-            else { MArt.Source = null; MArt.Visibility = System.Windows.Visibility.Collapsed; }
-            bool noSource = !MusicPlayer.UsingYouTube && MusicPlayer.CurrentPath is null;
-            MStatus.Text = MusicPlayer.IsPlaying ? (MusicPlayer.UsingYouTube ? "Đang phát · YouTube Music" : "Đang phát") : (noSource ? "" : "Tạm dừng");
-            MPlayBtn.Content = MusicPlayer.IsPlaying ? "⏸" : "▶";
+            MStatus.Text = MusicPlayer.IsPlaying ? "Đang phát · YouTube Music" : (string.IsNullOrEmpty(cur) ? "" : "Tạm dừng");
+            MPlayBtn.Content = MusicPlayer.IsPlaying ? "\uE769" : "\uE768"; // pause / play (MDL2)
+            var art = MusicPlayer.Art;
+            MArt.Source = art;
+            UpdateBackdrop(art);
             var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
-            if (!_seekDragging)
-            {
-                MSeek.Maximum = Math.Max(1, dur.TotalSeconds);
-                MSeek.Value = Math.Min(pos.TotalSeconds, MSeek.Maximum);
-            }
+            if (!_seekDragging) { MSeek.Maximum = Math.Max(1, dur.TotalSeconds); MSeek.Value = Math.Min(pos.TotalSeconds, MSeek.Maximum); }
             MTime.Text = $"{FmtTs(pos)} / {(dur.TotalSeconds > 0 ? FmtTs(dur) : "--:--")}";
-            var np = MusicMonitor.Current;
-            MSmtc.Text = np is null || string.IsNullOrEmpty(np.Title) ? "" : $"Hệ thống (SMTC): {np.Title} — {np.Artist} ({np.Status})";
+            if (QueuePanel.Visibility == Visibility.Visible) RenderQueue();
         }));
     }
 
-    private void UpdateFav()
+    // Animate the backdrop toward the album art's dominant colour.
+    private Color _bs1 = Color.FromRgb(0x16, 0x16, 0x16), _bs2 = Color.FromRgb(0x0B, 0x0B, 0x0B);
+    private void UpdateBackdrop(BitmapSource? art)
     {
-        if (MusicPlayer.CurrentPath is { } cp)
+        if (art is null) return;
+        try
         {
-            try { MFav.IsChecked = J("music.fav.is", JsonSerializer.Serialize(new { path = cp })).GetBoolean(); } catch { }
+            var c = AverageColor(art);
+            // subtle tint toward the cover colour over a near-black base (avoid muddy/brown)
+            var c1 = Color.FromArgb(255, (byte)(c.R * 0.16 + 26), (byte)(c.G * 0.16 + 26), (byte)(c.B * 0.16 + 30));
+            var c2 = Color.FromArgb(255, (byte)(c.R * 0.06 + 12), (byte)(c.G * 0.06 + 12), (byte)(c.B * 0.06 + 15));
+            Animate(Bs1, c1); Animate(Bs2, c2);
         }
-        else MFav.IsChecked = false;
+        catch { }
+    }
+    private void Animate(GradientStop gs, Color to)
+    {
+        if (to == gs.Color) return;
+        var a = new ColorAnimation(to, TimeSpan.FromMilliseconds(600)) { FillBehavior = FillBehavior.HoldEnd };
+        gs.BeginAnimation(GradientStop.ColorProperty, a);
+    }
+    private static Color AverageColor(BitmapSource src)
+    {
+        var conv = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+        int w = conv.PixelWidth, h = conv.PixelHeight;
+        int stride = w * 4; var px = new byte[stride * h];
+        conv.CopyPixels(px, stride, 0);
+        long r = 0, g = 0, b = 0; int n = 0;
+        for (int i = 0; i < px.Length; i += 64) { b += px[i]; g += px[i + 1]; r += px[i + 2]; n++; }
+        if (n == 0) return Colors.Gray;
+        return Color.FromRgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
     }
 
+    // ---------------- transport ----------------
     private void MToggle(object sender, RoutedEventArgs e) => MusicPlayer.Toggle();
     private void MPrev(object sender, RoutedEventArgs e) => MusicPlayer.Prev();
     private void MNext(object sender, RoutedEventArgs e) => MusicPlayer.Next();
-    private void MStop(object sender, RoutedEventArgs e) => MusicPlayer.Stop();
     private void MSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) => MusicPlayer.Seek(MSeek.Value);
     private void MVol_Changed(object sender, RoutedPropertyChangedEventArgs<double> e) => MusicPlayer.SetVolume(e.NewValue);
     private void MRepeat_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Repeat = MRepeat.IsChecked == true;
     private void MShuffle_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Shuffle = MShuffle.IsChecked == true;
-    private void MFav_Click(object sender, RoutedEventArgs e)
-    {
-        if (MusicPlayer.CurrentPath is { } cp) { CoreNative.Call("music.fav.toggle", JsonSerializer.Serialize(new { path = cp })); UpdateFav(); }
-    }
-    private void MPickDir(object sender, RoutedEventArgs e)
-    {
-        using var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Chọn thư mục nhạc" };
-        if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
-        {
-            Settings.Set("music_dir", dlg.SelectedPath);
-            MMusicDir.Text = dlg.SelectedPath;
-            MusicPlayer.Scan(dlg.SelectedPath);
-            RefreshLists();
-        }
-    }
-    private void MScan(object sender, RoutedEventArgs e) { MusicPlayer.Scan(MusicPlayer.DefaultDir); RefreshLists(); }
-
-    // --- YouTube Music search ---
-    private async void MSearchGo_Click(object sender, RoutedEventArgs e) => await DoYtSearch();
-    private async void MSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key == System.Windows.Input.Key.Enter) await DoYtSearch();
-    }
-    private async System.Threading.Tasks.Task DoYtSearch()
-    {
-        string q = MSearch.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(q)) return;
-        MSearchGo.IsEnabled = false; MSearchStatus.Text = "Đang tìm…";
-        try
-        {
-            var results = await YtmClient.SearchAsync(q);
-            MusicPlayer.SetYouTubeResults(results);
-            MYtList.ItemsSource = results.ConvertAll(YtLabel);
-            MSearchStatus.Text = results.Count > 0 ? $"{results.Count} kết quả · nhấp đúp để phát" : "Không tìm thấy";
-        }
-        catch { MSearchStatus.Text = "Lỗi tìm kiếm (kiểm tra mạng)"; }
-        finally { MSearchGo.IsEnabled = true; }
-    }
-    private void MYtList_Double(object sender, MouseButtonEventArgs e)
-    {
-        if (MYtList.SelectedIndex >= 0) MusicPlayer.PlayYt(MYtList.SelectedIndex);
-    }
-
-    private static string YtLabel(YtmSong s) => $"{s.Title} — {s.Artist}   ({s.Duration})";
-
-    private async void MHome_Click(object sender, RoutedEventArgs e)
-    {
-        MSearchStatus.Text = "Đang tải trang chủ…";
-        try
-        {
-            var shelves = await YtmClient.BrowseHomeAsync();
-            var flat = new List<YtmSong>();
-            foreach (var sh in shelves) flat.AddRange(sh.Songs);
-            MusicPlayer.SetYouTubeResults(flat);
-            MYtList.ItemsSource = flat.ConvertAll(YtLabel);
-            MSearchStatus.Text = flat.Count > 0 ? $"Trang chủ · {flat.Count} bài · nhấp đúp để phát" : "Trang chủ trống";
-        }
-        catch { MSearchStatus.Text = "Không tải được trang chủ"; }
-    }
-
-    private async void MRadio_Click(object sender, RoutedEventArgs e)
-    {
-        string seed = MusicPlayer.YtCurrent?.VideoId
-            ?? (MYtList.SelectedIndex >= 0 ? MusicPlayer.YtResults[MYtList.SelectedIndex].VideoId : null);
-        if (string.IsNullOrEmpty(seed)) { MSearchStatus.Text = "Chọn/bật một bài trước để mở Radio"; return; }
-        MSearchStatus.Text = "Đang dựng Radio…";
-        try
-        {
-            var radio = await YtmClient.RadioAsync(seed);
-            if (radio.Count == 0) { MSearchStatus.Text = "Radio trống"; return; }
-            int at = radio.FindIndex(s => s.VideoId == seed);
-            MusicPlayer.SetYouTubeResults(radio);
-            MYtList.ItemsSource = radio.ConvertAll(YtLabel);
-            MusicPlayer.PlayYt(at >= 0 ? at : 0);
-            MSearchStatus.Text = $"Radio · {radio.Count} bài";
-        }
-        catch { MSearchStatus.Text = "Lỗi Radio"; }
-    }
-
-    private void UpdateLoginBtn()
-    {
-        bool on = YtmClient.Session is { HasAuth: true };
-        MLoginBtn.Content = on ? "🔓 Đã đăng nhập" : "🔓 Đăng nhập";
-    }
-
-    private void MLogin_Click(object sender, RoutedEventArgs e)
-    {
-        var w = new YtmLoginWindow { Owner = this };
-        if (w.ShowDialog() == true) { UpdateLoginBtn(); MSearchStatus.Text = "Đã lưu phiên đăng nhập."; }
-    }
-
-    private async void MLiked_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.LikedAsync(), "Yêu thích");
-    private async void MHistory2_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.HistoryAsync(), "Lịch sử");
-
-    private async System.Threading.Tasks.Task LoadPersonal(Func<System.Threading.Tasks.Task<System.Collections.Generic.List<YtmSong>>> f, string label)
-    {
-        if (YtmClient.Session is not { HasAuth: true }) { MSearchStatus.Text = "Hãy Đăng nhập Google trước"; return; }
-        MSearchStatus.Text = "Đang tải " + label + "…";
-        try
-        {
-            var list = await f();
-            MusicPlayer.SetYouTubeResults(list);
-            MYtList.ItemsSource = list.ConvertAll(YtLabel);
-            MSearchStatus.Text = list.Count > 0 ? $"{label} · {list.Count} bài · nhấp đúp để phát" : $"{label} trống";
-        }
-        catch { MSearchStatus.Text = "Không tải được " + label; }
-    }
-    private void MPlaylist_Double(object sender, MouseButtonEventArgs e) { if (MPlaylist.SelectedIndex >= 0) MusicPlayer.PlayIndex(MPlaylist.SelectedIndex); }
-    private void MHistory_Double(object sender, MouseButtonEventArgs e)
-    {
-        if (MHistory.SelectedItem is string name)
-        {
-            var full = MusicPlayer.Playlist.Find(p => System.IO.Path.GetFileNameWithoutExtension(p) == name);
-            if (full is null) { MusicPlayer.Scan(MusicPlayer.DefaultDir); full = MusicPlayer.Playlist.Find(p => System.IO.Path.GetFileNameWithoutExtension(p) == name); }
-            if (full is not null) MusicPlayer.PlayIndex(Math.Max(0, MusicPlayer.Playlist.IndexOf(full)));
-        }
-    }
 
     private static string HumanSize(long b) => b switch
     {

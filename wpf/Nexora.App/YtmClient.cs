@@ -16,6 +16,15 @@ public sealed record YtmSong(string VideoId, string Title, string Artist, string
 /// A named row of tracks from the Home feed.
 public sealed record YtmShelf(string Title, List<YtmSong> Songs);
 
+/// A Home mood chip (title + browse params to re-filter the feed).
+public sealed record YtmChip(string Title, string Params);
+
+/// A playlist / album / radio card from the Home feed.
+public sealed record YtmPlaylist(string Title, string Subtitle, string BrowseId, string Params, string ThumbUrl);
+
+/// Parsed Home: chips + song shelves + playlist cards.
+public sealed record YtmHome(List<YtmChip> Chips, List<YtmShelf> Shelves, List<YtmPlaylist> Playlists);
+
 /// Minimal YouTube Music client: search + plain audio-stream resolution + artwork.
 /// Behaviour mirrors the public InnerTube API (as documented/observed); no GPL code copied.
 /// The VISIONOS player client returns unciphered stream URLs that need no signature or PO token,
@@ -94,6 +103,81 @@ public static class YtmClient
         return shelves;
     }
 
+    /// Rich home: mood chips + song shelves + playlist/album cards (for an Aeri-style layout).
+    public static async Task<YtmHome> HomeAsync(string? homeParams = null, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = "FEmusic_home" };
+        if (!string.IsNullOrEmpty(homeParams)) body["params"] = homeParams;
+        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
+        if (Session is { HasAuth: true }) Session.Apply(req);
+        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var root = doc.RootElement;
+
+        var chips = new List<YtmChip>();
+        foreach (var c in FindAll(root, "chipCloudChipRenderer"))
+        {
+            string t = Run0(c, "text");
+            string p = "";
+            if (c.TryGetProperty("navigationEndpoint", out var ep) && ep.TryGetProperty("browseEndpoint", out var be)
+                && be.TryGetProperty("params", out var pp) && pp.ValueKind == JsonValueKind.String) p = pp.GetString() ?? "";
+            if (!string.IsNullOrEmpty(t)) chips.Add(new YtmChip(t, p));
+        }
+
+        var shelves = new List<YtmShelf>();
+        var seen = new HashSet<string>();
+        foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer" })
+            foreach (var sh in FindAll(root, key))
+            {
+                if (!seen.Add(sh.ToString())) continue;
+                string title = Run0(sh, "title");
+                if (string.IsNullOrEmpty(title)) title = SimpleText(Run0Parent(sh, "header"));
+                var songs = new List<YtmSong>();
+                foreach (var it in FindAll(sh, "musicResponsiveListItemRenderer")) { var s = ParseItem(it); if (s is not null) songs.Add(s); }
+                if (songs.Count > 0) shelves.Add(new YtmShelf(title, songs));
+            }
+
+        var playlists = new List<YtmPlaylist>();
+        var seenPl = new HashSet<string>();
+        foreach (var it in FindAll(root, "musicTwoRowItemRenderer"))
+        {
+            if (!seenPl.Add(it.ToString())) continue;
+            string title = Run0(it, "title");
+            string sub = Run0(it, "subtitle");
+            if (string.IsNullOrEmpty(title)) continue;
+            string browseId = "", params2 = "", thumb = "";
+            if (it.TryGetProperty("navigationEndpoint", out var ep) && ep.TryGetProperty("browseEndpoint", out var be))
+            {
+                if (be.TryGetProperty("browseId", out var bi) && bi.ValueKind == JsonValueKind.String) browseId = bi.GetString() ?? "";
+                if (be.TryGetProperty("params", out var pm) && pm.ValueKind == JsonValueKind.String) params2 = pm.GetString() ?? "";
+            }
+            foreach (var th in FindAll(it, "thumbnails"))
+                foreach (var s in th.EnumerateArray())
+                    if (s.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String) { thumb = u.GetString()!; break; }
+            if (!string.IsNullOrEmpty(browseId))
+                playlists.Add(new YtmPlaylist(title, sub, browseId, params2, UpgradeThumb(thumb, "")));
+        }
+        return new YtmHome(chips, shelves, playlists);
+    }
+
+    /// Songs inside a playlist / album / mix (browseId + params).
+    public static async Task<List<YtmSong>> PlaylistSongsAsync(string browseId, string? prms = null, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        if (!string.IsNullOrEmpty(prms)) body["params"] = prms;
+        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
+        if (Session is { HasAuth: true }) Session.Apply(req);
+        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var songs = new List<YtmSong>();
+        foreach (var it in FindAll(doc.RootElement, "musicResponsiveListItemRenderer")) { var s = ParseItem(it); if (s is not null) songs.Add(s); }
+        return songs;
+    }
+
     // header → musicCarouselHeaderRenderer → title → simpleText
     private static string SimpleText(JsonElement header)
     {
@@ -141,7 +225,7 @@ public static class YtmClient
             foreach (var th in FindAll(p, "thumbnails"))
                 foreach (var s in th.EnumerateArray())
                     if (s.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String) { thumb = u.GetString()!; break; }
-            songs.Add(new YtmSong(vid, title, artist, "", dur, thumb));
+            songs.Add(new YtmSong(vid, title, artist, "", dur, UpgradeThumb(thumb, vid)));
             if (songs.Count >= 50) break;
         }
         return songs;
@@ -199,7 +283,15 @@ public static class YtmClient
         }
 
         if (string.IsNullOrEmpty(title)) return null;
-        return new YtmSong(videoId, title, artist, album, duration, thumb);
+        return new YtmSong(videoId, title, artist, album, duration, UpgradeThumb(thumb, videoId));
+    }
+
+    /// Prefer a sharp square cover: i.ytimg song thumbs → hqdefault; googleusercontent → +s600.
+    private static string UpgradeThumb(string url, string videoId)
+    {
+        if (videoId.Length == 11 && url.Contains("i.ytimg.com/vi/")) return "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
+        if (url.Contains("yt3.googleusercontent.com") && !url.Contains("=s")) return url + "=s600";
+        return url;
     }
 
     /// Resolve a playable AAC (itag 140) stream URL via the VISIONOS player client.
