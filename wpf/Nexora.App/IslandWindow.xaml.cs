@@ -125,6 +125,7 @@ public partial class IslandWindow : Window
     {
         RebuildSections();          // sections from enabled modules (before restoring the saved one)
         ModuleManager.Changed += RefreshModules; // live-refresh when a module is toggled in the Dashboard
+        Theme.Changed += () => Dispatcher.BeginInvoke(RenderSection); // re-render pill content on light/dark switch
         LoadEdge();
         LoadSection();
         ApplyEdge();
@@ -786,7 +787,7 @@ public partial class IslandWindow : Window
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Height = 30, Margin = new Thickness(8, 0, 0, 0) };
         double[] hs = { 12, 26, 8, 20, 14, 28, 10 };
         double[] ds = { 0.6, 0.85, 0.5, 0.75, 0.65, 0.9, 0.55 };
-        var grey = new SolidColorBrush(Color.FromRgb(0x55, 0x5A, 0x62));
+        var grey = (Brush)Application.Current.Resources["MutedBrush"];
         for (int i = 0; i < hs.Length; i++)
         {
             var bar = new Rectangle
@@ -1015,7 +1016,7 @@ public partial class IslandWindow : Window
             FontSize = size,
             Margin = new Thickness(0, 2, 0, 2),
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = muted ? new SolidColorBrush(Color.FromRgb(0x9A, 0xA0, 0xA6)) : new SolidColorBrush(Color.FromRgb(0xF2, 0xF3, 0xF5)),
+            Foreground = muted ? (Brush)Application.Current.Resources["MutedBrush"] : (Brush)Application.Current.Resources["FgBrush"],
         });
     }
 

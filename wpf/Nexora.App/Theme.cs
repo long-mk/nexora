@@ -7,6 +7,9 @@ namespace Nexora.App;
 /// application-level brush resources that every style/window references via DynamicResource.
 public static class Theme
 {
+    /// Fired after brushes are re-coloured, so windows that build UI in code can refresh.
+    public static event Action? Changed;
+
     public static void Apply()
     {
         bool light = Settings.Str("theme", "dark") == "light";
@@ -55,11 +58,19 @@ public static class Theme
             R["NavSelBrush"] = new SolidColorBrush(Color.FromArgb(0x33, a.R, a.G, a.B));
         }
         catch { }
+        Changed?.Invoke();
     }
 
     private static void Set(ResourceDictionary R, string key, string hex)
     {
-        try { R[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
+        try
+        {
+            var c = (Color)ColorConverter.ConvertFromString(hex);
+            // Mutate the existing brush in place so BOTH DynamicResource and code-captured
+            // (snapshot) references update live on a theme switch — not just rebuilt elements.
+            if (R[key] is SolidColorBrush sb && !sb.IsFrozen) { sb.Color = c; return; }
+            R[key] = new SolidColorBrush(c);
+        }
         catch { /* ignore malformed colour, keep default */ }
     }
 

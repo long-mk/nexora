@@ -30,6 +30,7 @@ public partial class DashboardWindow : Window
         PreviewKeyDown += Dash_PreviewKeyDown;
         Loaded += (_, _) => { YtmClient.Session ??= YtmSession.Load(); UpdateLoginBtn(); ApplyModuleVisibility(); Show("overview"); };
         ModuleManager.Changed += () => Dispatcher.Invoke(ApplyModuleVisibility);
+        Theme.Changed += () => Dispatcher.Invoke(() => { ApplyTitleBar(); ResetBackdrop(); Show(_page); }); // live light/dark switch from anywhere
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
@@ -1523,9 +1524,9 @@ public partial class DashboardWindow : Window
             CoreNative.Call("shelf.add", JsonSerializer.Serialize(new { path = f, name = Path.GetFileName(f) }));
         LoadShelf();
     }
-    private void SetThemeDark(object sender, RoutedEventArgs e) { if (_loadingSettings) return; Settings.Set("theme", "dark"); Theme.Apply(); ApplyTitleBar(); ResetBackdrop(); Show(_page); }
+    private void SetThemeDark(object sender, RoutedEventArgs e) { if (_loadingSettings) return; Settings.Set("theme", "dark"); Theme.Apply(); }
 
-    private void SetThemeLight(object sender, RoutedEventArgs e) { if (_loadingSettings) return; Settings.Set("theme", "light"); Theme.Apply(); ApplyTitleBar(); ResetBackdrop(); Show(_page); }
+    private void SetThemeLight(object sender, RoutedEventArgs e) { if (_loadingSettings) return; Settings.Set("theme", "light"); Theme.Apply(); }
     private void ToggleAutostart(object sender, RoutedEventArgs e)
     {
         if (AutostartChk.IsChecked == true) { Autostart.Enable(); Settings.Set("autostart", true); }
