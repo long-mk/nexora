@@ -1,5 +1,11 @@
 # NEXORA — ALL-IN-ONE DEVELOPMENT & OPEN-SOURCE MASTER PLAN
-Version 2.0 | Windows 10/11 | Tauri v2 + Rust + Svelte 5 + TypeScript + SQLite
+Version 2.1 | Windows 10/11 | WPF (.NET 8, C#) + Rust core (cdylib, `nexora_core.dll`) + SQLite
+
+> **Architecture note:** NEXORA was originally planned around Tauri v2 + Svelte. The shipped product
+> is now **WPF (.NET 8) for the UI + a Rust cdylib core** exposed over a C ABI (P/Invoke), with SQLite
+> persistence. This plan is kept as the product/architecture spec updated to the WPF stack; the Tauri
+> implementation lives only in git history (tag `v0.1.0`).
+
 
 ## 1. Product definition
 NEXORA is one integrated Windows desktop companion, not a music app. It combines a compact Dynamic Island-style interface, contextual panels and a full Dashboard. All modules share one Core, design system, settings, storage, event bus and Windows integration layer.
@@ -108,7 +114,7 @@ Initial reference map:
 This is a research shortlist, not approval to ship or copy each project. Verify exact repository, version, commit, license, dependency licenses, maintenance and security.
 
 Important:
-- NabyScape uses C#/.NET/WPF and is not a drop-in Tauri/Rust/Svelte module. Study it for Core/Island/Windows patterns; port only specific logic or reimplement.
+- NabyScape uses C#/.NET/WPF — the same UI stack as NEXORA — so its Core/Island/Windows patterns are directly applicable; still study and port specific logic or reimplement rather than copy wholesale.
 - ytm-rs/Aeri and Feishin publish GPL-3.0 licensing. Do not copy their code into a distributed product until GPL obligations and distribution model have been reviewed.
 - MIT still requires preserving notices. Assets, fonts, icons and dependencies may have separate licenses.
 - Maintain `OPEN_SOURCE_AUDIT.md` and `THIRD_PARTY_NOTICES.md`, recording URL, commit, license, dependencies, reused files, modifications and obligations.
@@ -131,29 +137,25 @@ NEXORA-WORKSPACE/
     └── THIRD_PARTY_NOTICES.md
 ```
 
-Suggested source organization (adapt to existing repository rather than forcing a rewrite):
+Suggested source organization (matches the current repo):
 ```text
-src/
-├── app/
-├── components/{island,panels,dashboard,shared}/
-├── modules/{music,system,notifications,quick-settings,clipboard,file-shelf,productivity,screen-tools,hardware-hud,settings}/
-├── stores/
-├── services/
-├── styles/
-└── types/
-
-src-tauri/src/
-├── core/
-├── modules/
-├── platform/windows/
-├── persistence/
-├── commands/
-└── main.rs
+wpf/
+  Nexora.App/                WPF UI (C#/.NET 8)
+    IslandWindow.*           Dynamic-Island pill
+    DashboardWindow.*        Dashboard (sidebar + pages)
+    CommandPaletteWindow / WelcomeWindow / ShotViewerWindow
+    ModuleManager / MemoryTrim / CoreNative / Settings / Theme / Autostart
+    ClipboardMonitor / MusicMonitor / MusicPlayer / ProdScheduler /
+      ReminderScheduler / NotifyWatcher / ScreenToolsService / VolumeService / HotkeyManager
+  core/src/                  Rust cdylib (the native core)
+    lib.rs                   C ABI: nexora_init / nexora_call (JSON RPC)
+    db.rs                    SQLite persistence + module catalog + ops
+  installer/nexora.iss       Inno Setup installer
 ```
 
 ## 7. Architecture
 Layers:
-1. Presentation: Svelte components, stores, routes and design system.
+1. Presentation: WPF windows/views (XAML + C#), the pill's section carousel and the Dashboard.
 2. Application Core: use cases, module manager, event bus and command orchestration.
 3. Domain Modules: module-specific business logic.
 4. Platform Integration: Windows APIs, media sessions, devices, notifications and filesystem.
@@ -174,7 +176,7 @@ Do not broadcast large binary payloads continuously; use file/cache references.
 SQLite candidate tables: `app_settings`, `module_settings`, `module_states`, `music_tracks`, `music_playlists`, `music_history`, `clipboard_items`, `file_shelf_items`, `notes`, `tasks`, `reminders`, `alarms`, `pomodoro_sessions`, `screenshot_items`, `ocr_results`, `notification_history`, `widget_settings`. Add tables incrementally with versioned migrations.
 
 ## 8. Security and privacy
-- Least-privilege Tauri capabilities; validate frontend/backend inputs.
+- Least-privilege Windows capabilities; validate all core/UI inputs; no unrestricted shell execution.
 - Avoid unrestricted shell execution.
 - Restrict filesystem access to user-selected paths and app-managed storage.
 - Safe path normalization and archive extraction.
@@ -193,7 +195,7 @@ Inspect NEXORA repository/environment. Clone NabyScape first. Record commit, lic
 **Gate:** audit and reuse decisions documented.
 
 ### Phase 1 — Core Foundation and Dynamic Island
-Set up Tauri v2/Svelte 5/TypeScript, design system, Mini/Expanded Island, Compact Panel, Dashboard shell, window management, tray, hotkeys, settings, module registry, multi-monitor/DPI baseline and lifecycle.
+Set up WPF (.NET 8) + the Rust cdylib core, design system, Mini/Expanded Island, Compact Panel, Dashboard shell, window management, tray, hotkeys, settings, module registry, multi-monitor/DPI baseline and lifecycle.
 **Gate:** runnable integrated NEXORA shell with tests/build report.
 
 ### Phase 2 — System and Quick Settings
@@ -233,7 +235,7 @@ For each task:
 3. Plan only the current phase.
 4. Preserve existing work; do not overwrite without explanation.
 5. Implement real behavior, not visual-only mockups.
-6. Align Rust and TypeScript types.
+6. Keep the Rust core's C ABI/JSON contract and the C# P/Invoke wrappers aligned.
 7. Add/update tests.
 8. Run format, lint, typecheck, tests and build as appropriate.
 9. Fix failures before claiming completion.
@@ -263,7 +265,7 @@ If Git is not installed, use GitHub → Code → Download ZIP. Do not install/bu
 As other modules approach, add references selectively: LibreHardwareMonitor for hardware feasibility, Tesseract/Windows OCR for Screen Tools, Windows API examples for Clipboard/Quick Settings, and small timer/task projects for Productivity.
 
 ## 12. Phase 0 prompt
-> Read `NEXORA_MASTER_SPEC.md` and `NEXORA_ALL_IN_ONE_PLAN.md`. Inspect the existing NEXORA repository and environment first. Inspect NabyScape in `NEXORA-REFERENCES/nabyscape` if present. Only perform repository and open-source audit. Do not implement product features and do not copy source code into NEXORA. Record commit hash, license, dependency licenses, architecture, relevant components, Windows APIs, compatibility with Tauri v2/Rust/Svelte 5, security and maintenance risks. Create `OPEN_SOURCE_AUDIT.md` and a prioritized reference plan for ALL NEXORA modules, not Music alone. Classify each candidate as REFERENCE_ONLY, REUSE_APPROVED, REIMPLEMENT or REJECTED. Never mark reuse approved without evidence. Preserve existing project files.
+> Read `NEXORA_MASTER_SPEC.md` and `NEXORA_ALL_IN_ONE_PLAN.md`. Inspect the existing NEXORA repository and environment first. Inspect NabyScape in `NEXORA-REFERENCES/nabyscape` if present. Only perform repository and open-source audit. Do not implement product features and do not copy source code into NEXORA. Record commit hash, license, dependency licenses, architecture, relevant components, Windows APIs, compatibility with the WPF (.NET) + Rust-core stack, security and maintenance risks. Create `OPEN_SOURCE_AUDIT.md` and a prioritized reference plan for ALL NEXORA modules, not Music alone. Classify each candidate as REFERENCE_ONLY, REUSE_APPROVED, REIMPLEMENT or REJECTED. Never mark reuse approved without evidence. Preserve existing project files.
 
 ## 13. Product acceptance checklist
 - NEXORA remains one integrated application.
