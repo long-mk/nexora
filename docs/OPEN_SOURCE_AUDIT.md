@@ -1,7 +1,13 @@
 # NEXORA — Open-Source Audit (Phase 0)
 
 Version 1.0 | Scope: reference repositories under `NEXORA-REFERENCES/` + planned dependency crates.
-Target stack: **Tauri v2 + Rust + Svelte 5 + TypeScript + SQLite** (Windows 10/11).
+Originally written for the **Tauri v2 + Rust + Svelte 5** target.
+
+> **Note (v1.0.0):** NEXORA has since migrated its UI to **WPF (.NET 8) + the same Rust core**
+> (`wpf/core` → `nexora_core.dll`). This audit remains valid as the **provenance record** for the
+> reference repositories: they were studied for architecture/UX only and are **not bundled or linked**,
+> so the GPL-3.0 projects (Aeri/ytm-rs, Feishin) never enter the shipped binaries under either stack.
+> Current shipped dependencies are listed in `THIRD_PARTY_NOTICES.md`.
 
 > Purpose: record provenance, licenses, dependencies, architecture and reuse decisions for every
 > reference candidate **before** any code is copied. This is a research audit, not an approval to

@@ -1,90 +1,70 @@
-# NEXORA — Release, Update & Uninstall (Phase 8)
+# NEXORA — Release, Update & Uninstall (WPF)
 
-## Build the installer
+## Build locally
 
 ```powershell
 cd D:\NEXORA-WORKSPACE
-pnpm install
-# IMPORTANT: cargo/tauri do NOT re-embed the frontend dist when only the UI changed.
-# Touch a Rust file first so the release binary bundles the current UI:
-(Get-Item src-tauri\src\lib.rs).LastWriteTime = Get-Date
-pnpm tauri build
+
+# 1. Rust core (release) -> wpf/core/target/release/nexora_core.dll
+cd wpf\core; cargo build --release; cd ..\..
+
+# 2. Publish the WPF app as a self-contained single file
+dotnet publish wpf\Nexora.App\Nexora.App.csproj -c Release -r win-x64 `
+  --self-contained true -p:PublishSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true -o wpf\publish\win-x64
+#   -> wpf\publish\win-x64\Nexora.exe   (embeds nexora_core.dll; ~78 MB, no .NET needed on target)
+
+# 3. Installer (requires Inno Setup 6)
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" wpf\installer\nexora.iss
+#   -> wpf\installer\Output\Nexora-Setup-<version>.exe
 ```
-Outputs (verified present):
-- `src-tauri/target/release/bundle/nsis/NEXORA_0.1.0_x64-setup.exe`  (NSIS, per-user)
-- `src-tauri/target/release/bundle/msi/NEXORA_0.1.0_x64_en-US.msi`   (MSI, per-machine)
 
-Release profile (`src-tauri/Cargo.toml`): `lto = true`, `codegen-units = 1`, `opt-level = "s"`,
-`strip = true`, `panic = "abort"` — size-optimised, symbols stripped.
+The installer version + name come from `wpf/installer/nexora.iss` (`MyAppVersion`). Keep it in sync
+with the release tag.
 
-## Install / uninstall (tested)
+## Release via GitHub Actions
 
-NSIS (per-user, no admin):
+`.github/workflows/release.yml` runs on any `v*` tag push: it builds the core (with `cargo test`),
+publishes the app, installs Inno Setup, builds the installer, then creates a **GitHub Release**
+marked as latest with two assets:
+
+- `Nexora-Setup-<version>.exe` (installer)
+- `Nexora.exe` (portable self-contained)
+
+Publish a release:
+
+```powershell
+git tag -a v1.0.0 -m "NEXORA 1.0.0 (WPF)"
+git push origin v1.0.0     # triggers the Release workflow
+```
+
+`.github/workflows/wpf.yml` is the normal CI (build + artifacts) on `main`/PRs touching `wpf/**`.
+
+## Install / uninstall
+
+The installer is per-user (no admin). It installs to **`%LOCALAPPDATA%\NEXORA\`**
+(`nexora.exe` + `uninstall.exe`), creates a Start-Menu shortcut, an optional desktop shortcut, and —
+when autostart is enabled — an **HKCU Run** entry pointing at the installed `nexora.exe`.
+
 ```powershell
 # silent install
-.\NEXORA_0.1.0_x64-setup.exe /S
-# verify install (per-user): files + Start-Menu shortcut + HKCU Run (only if autostart enabled)
-#   install dir: %LOCALAPPDATA%\com.nexora.app  (or the chosen per-user location)
-#   uninstaller: <install>\uninstall.exe
+& ".\Nexora-Setup-1.0.0.exe" /VERYSILENT /NORESTART
 # silent uninstall
-& "<install>\uninstall.exe" /S
+& "$env:LOCALAPPDATA\NEXORA\uninstall.exe" /VERYSILENT /NORESTART
 ```
-MSI:
-```powershell
-msiexec /i NEXORA_0.1.0_x64_en-US.msi /qn
-msiexec /x NEXORA_0.1.0_x64_en-US.msi /qn
-```
-Uninstall removes program files + shortcuts; user data lives under
-`%APPDATA%\com.nexora.app` (SQLite `nexora.db`, clipboard/screenshots cache) and is left in place
-so a reinstall keeps settings. To purge data, delete that folder (or use Settings → Clear data).
 
-## Auto-update — status: NOT ENABLED (honest)
+## Data location (kept across reinstall / uninstall)
 
-Tauri ships an updater (`tauri-plugin-updater`), but it is **intentionally not wired into this
-build** because real auto-update requires release infrastructure that does not exist yet:
+- SQLite DB + caches: **`%LOCALAPPDATA%\NexoraWpf\`** (`nexora.db`, clipboard image cache).
+- Uninstall leaves this folder in place so a reinstall keeps settings/data. To purge, delete the
+  folder or use **Settings → Clear all data**.
 
-1. **Signing keypair** — generate once and keep the private key secret:
-   ```powershell
-   pnpm tauri signer generate -w %USERPROFILE%\.nexora_updater.key
-   ```
-2. **Config** — put the public key + your update feed in `src-tauri/tauri.conf.json`:
-   ```jsonc
-   "plugins": {
-     "updater": {
-       "pubkey": "<the .pub key contents>",
-       "endpoints": ["https://YOUR-HOST/nexora/latest.json"]
-     }
-   }
-   ```
-3. **Publish** — sign each release (`tauri build` with `TAURI_SIGNING_PRIVATE_KEY`), upload the
-   installer + `.sig`, and host a `latest.json` manifest (version, notes, platform→url+signature).
-4. Add `tauri-plugin-updater` to `Cargo.toml` + a `check_for_updates` command + capability.
+## Auto-update
 
-Until steps 1–3 are done by the maintainer, enabling the plugin would only produce a broken
-"update check", so it is **documented, not faked**. Manual update = download the newer installer
-and run it over the old one.
+**Not enabled.** It would require a code-signing certificate and a hosted update feed. The app does
+not fake an updater. Manual update = download the new installer and run it over the old install.
 
-## Migrations
+## Rollback
 
-`persistence::migrate` is idempotent (`CREATE TABLE IF NOT EXISTS`) and stamps `schema_version`
-(currently 6). New tables are added per phase; a future `migrate_giai_doan_N`-style versioned
-runner can be layered on `schema_version` if an in-place column change is ever needed. Existing
-user DBs upgrade simply by opening (no destructive migration).
-
-## Pre-release checklist (see docs/THIRD_PARTY_NOTICES.md)
-- [x] cargo test green (33 tests), svelte-check 0/0, tauri build produces NSIS + MSI.
-- [x] No GPL code compiled in; only permissive crates.
-- [x] Privacy: no clipboard/notification/screenshot content logged; local-first storage.
-- [x] Generate bundled `THIRD-PARTY-LICENSES.html` via cargo-about (in `bundle.resources`, verified installed).
-- [ ] Set `productName`/`version`/identifier + icons for the release channel.
-- [ ] Test on clean Windows 10 and 11 VMs (install → run → uninstall → verify no leftovers).
-
-## Regenerating license notices
-
-The bundled `src-tauri/THIRD-PARTY-LICENSES.html` has two parts:
-1. **Rust crates** — `cd src-tauri && cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html`
-   (`about.toml` lists accepted SPDX licenses; add new ids there if a dependency introduces one).
-2. **npm packages** — `pnpm licenses list --json` (runtime + dev), merged as a second section
-   before `</body>`. pnpm gives license ids + metadata (full texts are in `node_modules/<pkg>/LICENSE`).
-
-Then rebuild: touch a Rust file (so the new resource is embedded) and `pnpm tauri build`.
+A previously installed `nexora.exe` can be kept as `nexora.exe.old` next to the install so a bad
+update can be reverted by renaming it back.
