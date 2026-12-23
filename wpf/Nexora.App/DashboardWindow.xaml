@@ -502,6 +502,7 @@
                         <Grid Grid.Row="0" Margin="24,18,24,0">
                             <Button Content="&#xE70D;" Style="{StaticResource IconT}" HorizontalAlignment="Left" Click="CloseNowPlaying_Click" ToolTip="Đóng"/>
                             <TextBlock Text="ĐANG PHÁT" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button x:Name="SleepBtn" Content="&#xE916;" Style="{StaticResource IconT}" HorizontalAlignment="Right" ToolTip="Hẹn giờ ngủ" Click="SleepBtn_Click"/>
                         </Grid>
                         <Grid Grid.Row="1" Margin="24,10,24,24">
                             <Grid.ColumnDefinitions>
@@ -510,7 +511,7 @@
                             </Grid.ColumnDefinitions>
                             <ScrollViewer Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel>
-                                <Border x:Name="NPArtBox" Width="176" Height="176" CornerRadius="18" Background="{DynamicResource FieldBrush}" ClipToBounds="True" HorizontalAlignment="Center">
+                                <Border x:Name="NPArtBox" Width="150" Height="150" CornerRadius="18" Background="{DynamicResource FieldBrush}" ClipToBounds="True" HorizontalAlignment="Center">
                                     <Grid>
                                         <TextBlock Text="&#xE8D6;" FontFamily="Segoe MDL2 Assets" FontSize="54" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.5"/>
                                         <Image x:Name="NPArtBig" Stretch="UniformToFill"/>
@@ -533,9 +534,11 @@
                                 </StackPanel>
                                 <ToggleButton x:Name="EqToggle" Content="EQ" Style="{StaticResource IconToggle}" HorizontalAlignment="Center" Margin="0,16,0,0" Checked="EqToggle_Chk" Unchecked="EqToggle_Chk" ToolTip="Bộ cân bằng 10 dải"/>
                                 <StackPanel x:Name="EqPanel" Visibility="Collapsed" Margin="0,12,0,0">
+                                    <CheckBox x:Name="NormChk" Content="Bình thường hoá âm lượng" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" Margin="0,0,0,10" Checked="Norm_Chk" Unchecked="Norm_Chk"/>
                                     <WrapPanel x:Name="EqSliders" HorizontalAlignment="Center"/>
                                     <WrapPanel x:Name="EqPresets" HorizontalAlignment="Center" Margin="0,10,0,0"/>
                                 </StackPanel>
+                                <StackPanel x:Name="VizPanel" Orientation="Horizontal" HorizontalAlignment="Center" Height="56" VerticalAlignment="Bottom" Margin="0,10,0,0"/>
                             </StackPanel>
                             </ScrollViewer>
                             <Border Grid.Column="1" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="18" Padding="20,16">

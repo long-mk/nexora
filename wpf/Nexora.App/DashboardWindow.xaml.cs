@@ -258,16 +258,17 @@ public partial class DashboardWindow : Window
             RenderTransform = new TranslateTransform(0, 0),
             Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, BlurRadius = 14, ShadowDepth = 3, Opacity = 0.10 },
         };
+        var lift = (TranslateTransform)card.RenderTransform;
         card.MouseEnter += (_, _) =>
         {
-            card.BeginAnimation(UIElement.RenderTransformProperty,
+            lift.BeginAnimation(TranslateTransform.YProperty,
                 new System.Windows.Media.Animation.DoubleAnimation(-3, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
             bb.BeginAnimation(SolidColorBrush.ColorProperty,
                 new System.Windows.Media.Animation.ColorAnimation(revealColor, TimeSpan.FromMilliseconds(150)));
         };
         card.MouseLeave += (_, _) =>
         {
-            card.BeginAnimation(UIElement.RenderTransformProperty,
+            lift.BeginAnimation(TranslateTransform.YProperty,
                 new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
             bb.BeginAnimation(SolidColorBrush.ColorProperty,
                 new System.Windows.Media.Animation.ColorAnimation(baseBorderColor, TimeSpan.FromMilliseconds(200)));
@@ -1181,9 +1182,56 @@ public partial class DashboardWindow : Window
     {
         NowPlaying.Visibility = Visibility.Visible;
         RenderLyrics();
+        BuildViz();
         UpdateNowPlaying();
+        if (!_vizHooked) { System.Windows.Media.CompositionTarget.Rendering += Viz_Render; _vizHooked = true; }
     }
-    private void CloseNowPlaying_Click(object sender, RoutedEventArgs e) => NowPlaying.Visibility = Visibility.Collapsed;
+    private void CloseNowPlaying_Click(object sender, RoutedEventArgs e)
+    {
+        NowPlaying.Visibility = Visibility.Collapsed;
+        if (_vizHooked) { System.Windows.Media.CompositionTarget.Rendering -= Viz_Render; _vizHooked = false; }
+    }
+
+    // ---- visualizer ----
+    private bool _vizBuilt, _vizHooked;
+    private readonly List<System.Windows.Shapes.Rectangle> _vizBars = new();
+    private void BuildViz()
+    {
+        if (_vizBuilt) return;
+        _vizBuilt = true;
+        var accent = (Brush)Application.Current.Resources["AccentBrush"];
+        for (int i = 0; i < 28; i++)
+        {
+            var r = new System.Windows.Shapes.Rectangle { Width = 6, Height = 56, RadiusX = 3, RadiusY = 3, Margin = new Thickness(2, 0, 2, 0), VerticalAlignment = VerticalAlignment.Bottom, Fill = accent, Opacity = 0.85, RenderTransformOrigin = new Point(0.5, 1), RenderTransform = new ScaleTransform(1, 0.28) };
+            _vizBars.Add(r); VizPanel.Children.Add(r);
+        }
+    }
+    private void Viz_Render(object? sender, EventArgs e)
+    {
+        if (NowPlaying.Visibility != Visibility.Visible || _vizBars.Count == 0) return;
+        var spec = MusicPlayer.GetSpectrum(_vizBars.Count);
+        for (int i = 0; i < _vizBars.Count; i++)
+        {
+            var st = (ScaleTransform)_vizBars[i].RenderTransform;
+            st.ScaleY = Math.Clamp(i < spec.Length ? spec[i] : 0.28, 0.28, 1.0);
+        }
+    }
+
+    // ---- sleep timer ----
+    private void SleepBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var cm = new ContextMenu();
+        foreach (var (label, mins) in new[] { ("15 phút", 15), ("30 phút", 30), ("45 phút", 45), ("60 phút", 60), ("Tắt hẹn giờ", 0) })
+        {
+            int mm = mins;
+            var mi = new MenuItem { Header = label };
+            mi.Click += (_, _) => { MusicPlayer.SetSleepTimer(mm); SetStatus(mm > 0 ? $"Hẹn ngủ sau {mm} phút" : "Đã tắt hẹn giờ ngủ"); };
+            cm.Items.Add(mi);
+        }
+        cm.PlacementTarget = SleepBtn; cm.IsOpen = true;
+    }
+
+    private void Norm_Chk(object sender, RoutedEventArgs e) => MusicPlayer.NormalizeEnabled = NormChk.IsChecked == true;
 
     private void NPSeek_Start(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e) => _npSeekDragging = true;
     private void NPSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) { _npSeekDragging = false; MusicPlayer.Seek(NPSeek.Value); }

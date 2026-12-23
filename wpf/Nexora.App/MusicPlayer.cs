@@ -109,9 +109,11 @@ public static class MusicPlayer
                 ? new MediaFoundationReader(source)
                 : new AudioFileReader(source);
             ISampleProvider chain = reader.ToSampleProvider();
-            _eq = new TenBandEqSampleProvider(chain);   // always in chain; bypass = all gains 0 (applies live, no rebuild)
+            _eq = new TenBandEqSampleProvider(chain);
             for (int i = 0; i < _eqGains.Length; i++) _eq.SetGain(i, _eqEnabled ? _eqGains[i] : 0);
             chain = _eq;
+            _norm = new LoudnessNormalizeSampleProvider(chain) { Enabled = NormalizeEnabled }; chain = _norm;
+            _tap = new TapSampleProvider(chain); chain = _tap;
             var vol = new VolumeSampleProvider(chain) { Volume = (float)_vol };
             var outp = new WasapiOut();
             outp.PlaybackStopped += OnStopped;
@@ -131,6 +133,11 @@ public static class MusicPlayer
     }
 
     private static TenBandEqSampleProvider? _eq;
+    private static LoudnessNormalizeSampleProvider? _norm;
+    private static TapSampleProvider? _tap;
+    public static bool NormalizeEnabled { get; set; } = false;
+    private static readonly Dictionary<string, (string url, DateTime at)> _urlCache = new();
+    private static DispatcherTimer? _sleep;
 
     private static void OnStopped(object? sender, StoppedEventArgs e)
     {
@@ -187,6 +194,108 @@ public static class MusicPlayer
 
     public static void Stop() { DisposePlayback(); IsPlaying = false; _posTimer.Stop(); Raise(); }
 
+    public static void Pause() { if (_out is { } o && IsPlaying) { o.Pause(); IsPlaying = false; _posTimer.Stop(); Raise(); } }
+
+    // ---- sleep timer ----
+    public static void SetSleepTimer(int minutes)
+    {
+        _sleep?.Stop();
+        if (minutes <= 0) return;
+        _sleep = new DispatcherTimer { Interval = TimeSpan.FromMinutes(minutes) };
+        _sleep.Tick += (_, _) => { _sleep?.Stop(); Pause(); };
+        _sleep.Start();
+    }
+    public static void CancelSleep() => _sleep?.Stop();
+
+    // ---- stream URL prefetch (instant next) ----
+    private static string? CachedUrl(string vid)
+    {
+        if (_urlCache.TryGetValue(vid, out var e) && (DateTime.UtcNow - e.at) < TimeSpan.FromHours(3)) return e.url;
+        _urlCache.Remove(vid);
+        return null;
+    }
+    private static void PrefetchNext()
+    {
+        if (!UsingYouTube || YtResults.Count < 2) return;
+        int n = (YtIndex + 1 + YtResults.Count) % YtResults.Count;
+        var vid = YtResults[n].VideoId;
+        if (_urlCache.ContainsKey(vid)) return;
+        _ = Task.Run(async () =>
+        {
+            try { var u = await YtmClient.GetAudioUrlAsync(vid); if (!string.IsNullOrEmpty(u)) _urlCache[vid] = (u!, DateTime.UtcNow); }
+            catch { }
+        });
+    }
+
+    // ---- spectrum (for the visualizer) ----
+    /// Log-spaced magnitude bins (0..1, smoothed) from the tapped PCM, via a small radix-2 FFT.
+    private static float[] _specSmooth = Array.Empty<float>();
+    public static float[] GetSpectrum(int bands = 24)
+    {
+        var snap = _tap?.Snapshot(2048);
+        if (_specSmooth.Length != bands) _specSmooth = new float[bands];
+        if (snap is null || snap.Length < 512) { for (int i = 0; i < bands; i++) _specSmooth[i] *= 0.6f; return _specSmooth; }
+
+        int n = 1; while (n * 2 <= snap.Length) n *= 2;         // largest power of two ≤ samples
+        int off = snap.Length - n;                               // most recent window
+        var re = new double[n]; var im = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (n - 1)); // Hann
+            re[i] = snap[off + i] * w; im[i] = 0;
+        }
+        Fft(re, im);
+
+        int sr = _tap!.WaveFormat.SampleRate;
+        double nyq = sr / 2.0;
+        double fLo = 40, fHi = Math.Min(15000, nyq);
+        var outp = new float[bands];
+        for (int b = 0; b < bands; b++)
+        {
+            double f0 = fLo * Math.Pow(fHi / fLo, b / (double)bands);
+            double f1 = fLo * Math.Pow(fHi / fLo, (b + 1) / (double)bands);
+            int k0 = Math.Max(1, (int)(f0 / nyq * (n / 2))), k1 = Math.Min(n / 2 - 1, (int)(f1 / nyq * (n / 2)));
+            double m = 0; int cnt = 0;
+            for (int k = k0; k <= k1 && k < n; k++) { m += Math.Sqrt(re[k] * re[k] + im[k] * im[k]); cnt++; }
+            double mag = cnt > 0 ? m / cnt : 0;
+            double v = Math.Min(1.0, Math.Log(1 + mag * 6) / Math.Log(1 + 6));
+            _specSmooth[b] = _specSmooth[b] * 0.55f + (float)v * 0.45f;
+            outp[b] = _specSmooth[b];
+        }
+        return outp;
+    }
+
+    // iterative in-place radix-2 Cooley–Tukey FFT (re/im length = power of two)
+    private static void Fft(double[] re, double[] im)
+    {
+        int n = re.Length;
+        for (int i = 1, j = 0; i < n; i++)
+        {
+            int bit = n >> 1;
+            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) { (re[i], re[j]) = (re[j], re[i]); (im[i], im[j]) = (im[j], im[i]); }
+        }
+        for (int len = 2; len <= n; len <<= 1)
+        {
+            double ang = -2 * Math.PI / len;
+            double wr = Math.Cos(ang), wi = Math.Sin(ang);
+            for (int i = 0; i < n; i += len)
+            {
+                double cr = 1, ci = 0;
+                for (int k = 0; k < len / 2; k++)
+                {
+                    double ur = re[i + k], ui = im[i + k];
+                    double vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci;
+                    double vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
+                    re[i + k] = ur + vr; im[i + k] = ui + vi;
+                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+                    double ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+                }
+            }
+        }
+    }
+
     public static void Next()
     {
         if (UsingYouTube)
@@ -221,12 +330,13 @@ public static class MusicPlayer
         StartLyrics(song.Title, song.Artist, 0);
         try
         {
-            var url = await YtmClient.GetAudioUrlAsync(song.VideoId);
+            var url = CachedUrl(song.VideoId) ?? await YtmClient.GetAudioUrlAsync(song.VideoId);
             var art = await YtmClient.GetArtAsync(song.ThumbUrl);
             if (YtIndex != i || _metaFor != token) return; // superseded by a newer pick
             Meta = new TrackMeta(song.Title, song.Artist, song.Album, 0, 0, art);
             if (string.IsNullOrEmpty(url)) { IsPlaying = false; Raise(); return; }
             PlaySource(url, ++_gen);
+            PrefetchNext();
         }
         catch { IsPlaying = false; Raise(); }
     }
