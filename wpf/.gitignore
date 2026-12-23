@@ -6,6 +6,7 @@ core/target/
 **/obj/
 **/publish/
 **/dist/
+installer/Output/
 
 # Local runtime data (should live under %LOCALAPPDATA%, but guard anyway)
 *.db

@@ -21,7 +21,7 @@ pub extern "C" fn nexora_abi_version() -> u32 {
 }
 
 /// Static version string (do not free — owned by the library).
-static VERSION: &[u8] = b"0.1.0-core\0";
+static VERSION: &[u8] = b"1.0.0\0";
 
 #[no_mangle]
 pub extern "C" fn nexora_version() -> *const c_char {

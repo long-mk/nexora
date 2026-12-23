@@ -952,8 +952,8 @@ public partial class DashboardWindow : Window
         int keep = int.TryParse(Settings.Str("clip_keep", "200"), out var kk) ? kk : 200;
         ClipKeep.SelectedItem = keep;
 
-        AboutInfo.Text = $"NEXORA (WPF) · app {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · " +
-                         $"{J("modules.list").GetArrayLength()} modules\nDB: {App.DbPath}";
+        AboutInfo.Text = "NEXORA — trình đồng hành cho Windows (WPF + Rust core). Local-first, open-source-first.\n" +
+                         $"App {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · {J("modules.list").GetArrayLength()} modules · DB: {App.DbPath}";
         UpdateHkLabels();
         var di = J("data.info");
         DataInfo.Text = $"Dữ liệu: {di.GetProperty("notifications").GetInt64()} thông báo · " +
