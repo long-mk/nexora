@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(s["theme"], json!("dark"));
         // modules
         let m = call("modules.list", &json!({})).unwrap();
-        assert_eq!(m.as_array().unwrap().len(), 11);
+        assert_eq!(m.as_array().unwrap().len(), MODULES.len());
         // tasks
         let t = call("tasks.add", &json!({"title":"việc A"})).unwrap();
         assert!(t["id"].as_i64().unwrap() > 0);
