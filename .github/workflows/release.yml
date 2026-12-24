@@ -40,6 +40,27 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      # Bundle the in-process FFmpeg decoder. Pinned to an LGPL shared build whose library sonames
+      # (avcodec-63 / avformat-63 / avutil-61 / swresample-7) match FFmpeg.AutoGen 9.0.1. LGPL → no GPL
+      # contamination. Without these the app falls back to a less reliable Media Foundation decoder.
+      - name: Fetch FFmpeg shared DLLs (LGPL, in-process decoder)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-24-14-01/ffmpeg-N-130659-g2e805fa820-win64-lgpl-shared.zip'
+          $tmp = Join-Path $env:RUNNER_TEMP 'ff'
+          $zip = Join-Path $tmp 'ff.zip'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $bin = (Get-ChildItem -Path $tmp -Recurse -Filter 'avcodec-*.dll' | Select-Object -First 1).DirectoryName
+          $dst = 'wpf/Nexora.App/ffbin'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          foreach ($p in @('avcodec-*.dll','avformat-*.dll','avutil-*.dll','swresample-*.dll')) {
+            Copy-Item -Path (Join-Path $bin $p) -Destination $dst -Force
+          }
+          Get-ChildItem $dst | ForEach-Object { Write-Host ("ffbin: " + $_.Name) }
+
       - name: Publish self-contained app
         run: >
           dotnet publish wpf/Nexora.App/Nexora.App.csproj -c Release -r win-x64
