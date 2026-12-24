@@ -453,8 +453,19 @@
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>
                                         </Button.Template>
-                                        <TextBlock x:Name="AccountGlyph" Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Grid Width="32" Height="32">
+                                            <TextBlock x:Name="AccountGlyph" Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Image x:Name="AccountImg" Width="32" Height="32" Visibility="Collapsed">
+                                                <Image.Clip><EllipseGeometry Center="16,16" RadiusX="16" RadiusY="16"/></Image.Clip>
+                                            </Image>
+                                        </Grid>
                                     </Button>
+                                    <Popup x:Name="AccountPopup" PlacementTarget="{Binding ElementName=AccountBtn}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" HorizontalOffset="-146" VerticalOffset="8">
+                                        <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="4" MinWidth="170">
+                                            <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.3"/></Border.Effect>
+                                            <StackPanel x:Name="AccountMenu"/>
+                                        </Border>
+                                    </Popup>
                                 </StackPanel>
                             </Grid>
                             <TextBlock x:Name="MSearchStatus" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="2,12,0,0" Opacity="0.9"/>
@@ -518,7 +529,6 @@
                                     <Button x:Name="MPlayBtn" Content="&#xE768;" Style="{StaticResource IconT}" Background="{DynamicResource AccentBrush}" Foreground="White" FontSize="18" Click="MToggle"/>
                                     <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext" x:Name="MNextBtn"/>
                                     <ToggleButton x:Name="MRepeat" Content="&#xE8EE;" Style="{StaticResource IconToggle}" Checked="MRepeat_Chk" Unchecked="MRepeat_Chk"/>
-                                    <Slider x:Name="MVol" Width="84" Minimum="0" Maximum="1" Value="0.8" VerticalAlignment="Center" Margin="12,0,0,0" ValueChanged="MVol_Changed"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -533,7 +543,10 @@
                         <Grid Grid.Row="0" Margin="24,18,24,0">
                             <Button Content="&#xE70D;" Style="{StaticResource IconT}" HorizontalAlignment="Left" Click="CloseNowPlaying_Click" ToolTip="Đóng"/>
                             <TextBlock Text="ĐANG PHÁT" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="SleepBtn" Content="&#xE916;" Style="{StaticResource IconT}" HorizontalAlignment="Right" ToolTip="Hẹn giờ ngủ" Click="SleepBtn_Click"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="KaraokeBtn" Content="&#xE7F3;" Style="{StaticResource IconT}" ToolTip="Karaoke toàn màn hình" Click="Karaoke_Click" Margin="0,0,4,0"/>
+                                <Button x:Name="SleepBtn" Content="&#xE916;" Style="{StaticResource IconT}" ToolTip="Hẹn giờ ngủ" Click="SleepBtn_Click"/>
+                            </StackPanel>
                         </Grid>
                         <Grid Grid.Row="1" Margin="24,10,24,24">
                             <Grid.ColumnDefinitions>
@@ -723,6 +736,47 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+
+        <!-- ===== Karaoke: window-root overlay covering the whole app (used with true fullscreen) ===== -->
+        <Grid x:Name="KaraokeView" Grid.ColumnSpan="2" Visibility="Collapsed" Background="{DynamicResource WindowBgBrush}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Margin="28,20,28,0">
+                <Button HorizontalAlignment="Left" Click="CloseKaraoke_Click" ToolTip="Đóng (Esc)" Cursor="Hand" Width="36" Height="36" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe MDL2 Assets" FontSize="16" Content="&#xE70D;">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="b" Background="Transparent" CornerRadius="18">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock x:Name="KaraokeTitle" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource FgBrush}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="640"/>
+                    <TextBlock x:Name="KaraokeArtist" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0"/>
+                </StackPanel>
+            </Grid>
+            <Grid Grid.Row="1" Margin="48,20,48,48">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Width="260" Height="260" CornerRadius="18" Background="{DynamicResource FieldBrush}" ClipToBounds="True" VerticalAlignment="Center" Margin="0,0,40,0">
+                    <Grid>
+                        <TextBlock Text="&#xE8D6;" FontFamily="Segoe MDL2 Assets" FontSize="70" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.5"/>
+                        <Image x:Name="KaraokeArt" Stretch="UniformToFill"/>
+                    </Grid>
+                </Border>
+                <ScrollViewer x:Name="KaraokeScroll" Grid.Column="1" VerticalScrollBarVisibility="Hidden">
+                    <StackPanel x:Name="KaraokeLines" MaxWidth="1100" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,60"/>
                 </ScrollViewer>
             </Grid>
         </Grid>

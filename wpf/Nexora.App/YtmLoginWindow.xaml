@@ -71,12 +71,11 @@
                     </Border>
                     <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="Đăng nhập YouTube Music" FontSize="14" FontWeight="Bold" Foreground="#FFF3F3F3"/>
-                        <TextBlock Text="Đăng nhập Google để đồng bộ feed &amp; bài yêu thích" FontSize="11.5" Foreground="#FF8F8F92" Margin="0,1,0,0"/>
+                        <TextBlock Text="Đăng nhập Google để đồng bộ feed &amp; bài yêu thích — app tự nhận và đóng khi xong" FontSize="11.5" Foreground="#FF8F8F92" Margin="0,1,0,0" TextWrapping="Wrap" MaxWidth="300"/>
                     </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Button x:Name="SaveBtn" Content="Lưu" Style="{StaticResource PillPrimary}" Click="Save_Click" IsEnabled="False"/>
-                    <Button Content="Huỷ" Style="{StaticResource PillGhost}" Margin="8,0,0,0" Click="Cancel_Click"/>
+                    <Button Content="Huỷ" Style="{StaticResource PillGhost}" Click="Cancel_Click"/>
                 </StackPanel>
                 <Border Grid.Row="1" Background="#FF141416" CornerRadius="8" Padding="10,7" Margin="0,12,0,0">
                     <StackPanel Orientation="Horizontal">

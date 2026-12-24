@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -21,7 +22,7 @@ public static class MusicPlayer
     private static WasapiOut? _out;
     private static WaveStream? _reader;
     private static VolumeSampleProvider? _volume;
-    private static double _vol = 0.8;
+    private static double _vol = 1.0; // app plays at full; Windows system volume controls it (no in-app slider)
     private static volatile bool _manualStop;   // true while stopping/seeking/switching (suppress end-advance)
     private static int _gen;                    // playback generation, to drop superseded opens
 
@@ -105,6 +106,8 @@ public static class MusicPlayer
         Raise();
         Task.Run(() =>
         {
+            // Aeri-style: stream the plain VISIONOS URL directly through MediaFoundationReader (googlevideo
+            // serves every byte range for it, no PO token, no local file). Local files use AudioFileReader.
             WaveStream reader = source.StartsWith("http", StringComparison.OrdinalIgnoreCase)
                 ? new MediaFoundationReader(source)
                 : new AudioFileReader(source);
@@ -133,6 +136,7 @@ public static class MusicPlayer
     }
 
     private static TenBandEqSampleProvider? _eq;
+
     private static LoudnessNormalizeSampleProvider? _norm;
     private static TapSampleProvider? _tap;
     public static bool NormalizeEnabled { get; set; } = false;

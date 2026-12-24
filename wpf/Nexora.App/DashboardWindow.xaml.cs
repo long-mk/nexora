@@ -24,7 +24,7 @@ public partial class DashboardWindow : Window
     public DashboardWindow()
     {
         InitializeComponent();
-        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle })
+        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle, KaraokeBtn })
             PressFx(btn, 0.9);
         for (int h = 0; h < 24; h++) ReminderTime.Items.Add($"{h:00}:00");
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
@@ -871,7 +871,7 @@ public partial class DashboardWindow : Window
     }
 
     // Smoothly animate a ScrollViewer's horizontal offset (used by shelf arrows).
-    private static void HScroll(ScrollViewer sv, double to) => SmoothScroll.Of(sv, true).To(to);
+    private static void HScroll(ScrollViewer sv, double to, double tau = 34) => SmoothScroll.Of(sv, true).To(to, tau);
 
     // Slide + fade an overlay in from a Y offset.
     private static void ShowOverlay(FrameworkElement el, double fromY)
@@ -979,10 +979,12 @@ public partial class DashboardWindow : Window
             if (home.Rows.Count == 0 && home.Chips.Count == 0) HomePanel.Children.Add(EmptyState());
 
             SetStatus(home.Rows.Count > 0 ? "Trang chủ · bấm thẻ để phát / mở" : "Trang chủ trống");
+            RefreshAvatar(); // avatar is captured during the home fetch
 
-            // Guest home is sparse — enrich with extra feeds in the BACKGROUND so the page already showed.
-            if (YtmClient.Session is not { HasAuth: true })
+            // The personalized home can be sparse (esp. lighter accounts / no page continuation) — enrich with
+            // standard feeds in the BACKGROUND for guest AND signed-in, deduped by title, so the page feels full.
             {
+                var existing = new HashSet<string>(home.Rows.Select(r => r.Title));
                 int seq = ++_homeSeq;
                 _ = Task.Run(async () =>
                 {
@@ -992,7 +994,7 @@ public partial class DashboardWindow : Window
                         await Dispatcher.BeginInvoke(() =>
                         {
                             if (seq != _homeSeq || HomePanel is null) return;
-                            foreach (var r in extras) HomePanel.Children.Add(BuildShelfRow(r));
+                            foreach (var r in extras) if (existing.Add(r.Title)) HomePanel.Children.Add(BuildShelfRow(r));
                         });
                     }
                     catch { }
@@ -1008,13 +1010,10 @@ public partial class DashboardWindow : Window
     private UIElement BuildShelfRow(YtmRow row)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var sv = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 2, 0, 4), CanContentScroll = true };
-        var fef = new FrameworkElementFactory(typeof(VirtualizingStackPanel));
-        fef.SetValue(VirtualizingStackPanel.OrientationProperty, Orientation.Horizontal);
-        var strip = new ItemsControl { ItemsPanel = new ItemsPanelTemplate(fef) };
-        VirtualizingStackPanel.SetIsVirtualizing(strip, true);
-        VirtualizingStackPanel.SetVirtualizationMode(strip, VirtualizationMode.Recycling);
-        foreach (var c in row.Cards.Take(20)) strip.Items.Add(BuildFeedCard(c));
+        // Pixel-scrolling horizontal strip (predictable arrow distance + smooth wheel; cards capped + lazy art for perf).
+        var sv = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 2, 0, 4), CanContentScroll = false };
+        var strip = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var c in row.Cards.Take(18)) strip.Children.Add(BuildFeedCard(c));
         if (!string.IsNullOrEmpty(row.Token))
         {
             var more = new Button { Content = "＋ Xem thêm", Style = (Style)Application.Current.Resources["GhostBtn"], Width = 150, Height = 200, Margin = new Thickness(0, 0, 16, 6), VerticalAlignment = VerticalAlignment.Top };
@@ -1025,14 +1024,14 @@ public partial class DashboardWindow : Window
                 try
                 {
                     var (cards, next) = await YtmClient.ContinuationAsync(tok);
-                    int at = strip.Items.IndexOf(more);
-                    foreach (var c in cards) strip.Items.Insert(at++, BuildFeedCard(c));
-                    if (string.IsNullOrEmpty(next) || cards.Count == 0) { strip.Items.Remove(more); }
+                    int at = strip.Children.IndexOf(more);
+                    foreach (var c in cards) strip.Children.Insert(at++, BuildFeedCard(c));
+                    if (string.IsNullOrEmpty(next) || cards.Count == 0) { strip.Children.Remove(more); }
                     else { tok = next; more.Content = "＋ Xem thêm"; more.IsEnabled = true; busy = false; }
                 }
                 catch { more.Content = "Lỗi — thử lại"; more.IsEnabled = true; busy = false; }
             };
-            strip.Items.Add(more);
+            strip.Children.Add(more);
             PressFx(more);
         }
         sv.Content = strip;
@@ -1042,8 +1041,13 @@ public partial class DashboardWindow : Window
         var arrows = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var left = new Button { Content = "\uE76B", Style = (Style)Application.Current.Resources["IconBtn"], Width = 30, Height = 30, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Lùi" };
         var right = new Button { Content = "\uE76C", Style = (Style)Application.Current.Resources["IconBtn"], Width = 30, Height = 30, ToolTip = "Tới" };
-        left.Click += (_, _) => HScroll(sv, sv.HorizontalOffset - 5);
-        right.Click += (_, _) => HScroll(sv, sv.HorizontalOffset + 5);
+        void StepArrow(int dir)
+        {
+            double page = Math.Max(320, sv.ViewportWidth - 80); // ~one full page of cards, small overlap for context
+            HScroll(sv, sv.HorizontalOffset + dir * page, 100); // fast glide (pixel units now → predictable distance)
+        }
+        left.Click += (_, _) => StepArrow(-1);
+        right.Click += (_, _) => StepArrow(1);
         PressFx(left); PressFx(right);
         arrows.Children.Add(left); arrows.Children.Add(right);
         hdr.Children.Add(arrows);
@@ -1327,30 +1331,61 @@ public partial class DashboardWindow : Window
         if (MLoginBtn is not null) MLoginBtn.Content = signedIn ? "Đã đăng nhập" : "Đăng nhập Google";
         if (AccountBtn is not null && AccountGlyph is not null)
         {
-            AccountBtn.ToolTip = signedIn ? "Đã đăng nhập — mở Thư viện" : "Đăng nhập Google";
+            AccountBtn.ToolTip = signedIn ? "Đã đăng nhập — bấm để mở menu" : "Đăng nhập Google";
             AccountGlyph.Foreground = signedIn ? (Brush)Application.Current.Resources["AccentBrush"] : (Brush)Application.Current.Resources["MutedBrush"];
         }
+        RefreshAvatar();
     }
+
+    // Show the real Google avatar when logged in (populated after the home fetch), else the generic glyph.
+    private void RefreshAvatar()
+    {
+        if (AccountImg is null || AccountGlyph is null) return;
+        bool signedIn = YtmClient.Session is { HasAuth: true };
+        string? raw = signedIn ? YtmClient.Session!.Avatar : null;
+        string? url = string.IsNullOrEmpty(raw) ? null : raw!.Split('=')[0] + "=s96-c";
+        if (string.IsNullOrEmpty(url)) { AccountImg.Visibility = Visibility.Collapsed; AccountImg.Source = null; AccountGlyph.Visibility = Visibility.Visible; return; }
+        if (ReferenceEquals(AccountImg.Tag, url)) return; // already showing this avatar
+        AccountImg.Tag = url;
+        var u = url!;
+        _ = Task.Run(async () =>
+        {
+            var bmp = await YtmClient.GetArtAsync(u);
+            if (bmp is not null) await Dispatcher.BeginInvoke(() => { AccountImg.Source = bmp; AccountImg.Visibility = Visibility.Visible; AccountGlyph.Visibility = Visibility.Collapsed; });
+        });
+    }
+
     private void AccountBtn_Click(object sender, RoutedEventArgs e)
     {
         if (YtmClient.Session is { HasAuth: true })
         {
-            var cm = new ContextMenu();
-            var lib = new MenuItem { Header = "Mở Thư viện" };
-            lib.Click += (_, _) => ShowPanel("library");
-            var outItem = new MenuItem { Header = "Đăng xuất" };
-            outItem.Click += (_, _) =>
-            {
-                try { YtmClient.Session?.Clear(); } catch { }
-                YtmClient.Session = null;
-                UpdateLoginBtn();
-                _homeLoaded = false; _ = LoadHome();
-                SetStatus("Đã đăng xuất");
-            };
-            cm.Items.Add(lib); cm.Items.Add(outItem);
-            cm.PlacementTarget = AccountBtn; cm.IsOpen = true;
+            AccountMenu.Children.Clear();
+            AccountMenu.Children.Add(BuildMenuRow("Đăng xuất", () => { AccountPopup.IsOpen = false; DoLogout(); }));
+            AccountPopup.PlacementTarget = AccountBtn;
+            AccountPopup.IsOpen = true;
         }
         else MLogin_Click(sender, e);
+    }
+
+    private void DoLogout()
+    {
+        try { YtmClient.Session?.Clear(); } catch { }
+        YtmClient.Session = null;
+        UpdateLoginBtn();
+        _homeLoaded = false; _ = LoadHome();
+        SetStatus("Đã đăng xuất");
+    }
+
+    private Border BuildMenuRow(string text, Action onClick)
+    {
+        var bg = new SolidColorBrush(System.Windows.Media.Colors.Transparent);
+        var b = new Border { Background = bg, CornerRadius = new CornerRadius(7), Padding = new Thickness(12, 9, 14, 9), Cursor = Cursors.Hand };
+        var hc = ((SolidColorBrush)Application.Current.Resources["HoverBrush"]).Color;
+        b.MouseEnter += (_, _) => bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hc, TimeSpan.FromMilliseconds(120)));
+        b.MouseLeave += (_, _) => bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(System.Windows.Media.Colors.Transparent, TimeSpan.FromMilliseconds(150)));
+        b.Child = new TextBlock { Text = text, Foreground = (Brush)Application.Current.Resources["FgBrush"], FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center };
+        b.MouseLeftButtonUp += (_, _) => onClick();
+        return b;
     }
     private void MLogin_Click(object sender, RoutedEventArgs e)
     {
@@ -1373,24 +1408,25 @@ public partial class DashboardWindow : Window
     {
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScrollViewer, SmoothScroll> Table = new();
         private readonly ScrollViewer _sv; private readonly bool _horiz; private double _target;
-        private bool _hooked; private DateTime _last;
+        private bool _hooked; private DateTime _last; private double _tau = 34;
         private SmoothScroll(ScrollViewer sv, bool horiz) { _sv = sv; _horiz = horiz; }
         public static SmoothScroll Of(ScrollViewer sv, bool horiz)
         {
             if (!Table.TryGetValue(sv, out var s)) { s = new SmoothScroll(sv, horiz); Table.Add(sv, s); }
             return s;
         }
-        public void To(double t)
+        public void To(double t, double tau = 34)
         {
             double max = _horiz ? _sv.ScrollableWidth : _sv.ScrollableHeight;
             _target = Math.Clamp(t, 0, Math.Max(0, max));
+            _tau = Math.Max(6, tau);
             if (!_hooked) { _last = DateTime.UtcNow; System.Windows.Media.CompositionTarget.Rendering += OnRender; _hooked = true; }
         }
         private void OnRender(object? sender, EventArgs e)
         {
             var now = DateTime.UtcNow; double dt = (now - _last).TotalMilliseconds; _last = now;
             double cur = _horiz ? _sv.HorizontalOffset : _sv.VerticalOffset;
-            double k = 1 - Math.Exp(-dt / 34.0); // time-based ease → identical feel at 60 or 144Hz
+            double k = 1 - Math.Exp(-dt / _tau); // time-based ease → identical feel at 60 or 144Hz
             double next = cur + (_target - cur) * k;
             if (Math.Abs(_target - next) < 0.5) { Set(_target); Stop(); }
             else Set(next);
@@ -1474,6 +1510,166 @@ public partial class DashboardWindow : Window
     private void CloseNowPlaying_Click(object sender, RoutedEventArgs e)
     {
         HideOverlay(NowPlaying, 60, () => { if (_vizHooked) { System.Windows.Media.CompositionTarget.Rendering -= Viz_Render; _vizHooked = false; } });
+    }
+
+    // ---- Karaoke (full-screen, letter-by-letter wave + glow; behaviour re-implemented, not copied from Aeri) ----
+    private sealed class KLetter { public TextBlock Tb = null!; public TranslateTransform Tt = null!; public double Time; public bool Lit; }
+    private sealed class KLine { public FrameworkElement Panel = null!; public double Start, End; public readonly List<KLetter> Letters = new(); public bool GlowOn; }
+    private readonly List<KLine> _kLines = new();
+    private bool _kHooked; private DateTime _kLast;
+
+    private void Karaoke_Click(object sender, RoutedEventArgs e)
+    {
+        EnterFs(); // true monitor fullscreen (covers taskbar + sidebar), not just the in-app area
+        KaraokeTitle.Text = string.IsNullOrEmpty(MusicPlayer.Title) ? "—" : MusicPlayer.Title;
+        KaraokeArtist.Text = MusicPlayer.Artist;
+        KaraokeArt.Source = MusicPlayer.Art;
+        _kTitle = MusicPlayer.Title;
+        ApplyKaraokeBackdrop(MusicPlayer.Art);
+        BuildKaraoke();
+        ShowOverlay(KaraokeView, 40);
+        if (!_kHooked) { System.Windows.Media.CompositionTarget.Rendering += Karaoke_Tick; _kHooked = true; }
+    }
+    private void CloseKaraoke_Click(object sender, RoutedEventArgs e)
+    {
+        HideOverlay(KaraokeView, 40, () => { if (_kHooked) { System.Windows.Media.CompositionTarget.Rendering -= Karaoke_Tick; _kHooked = false; } });
+        ExitFs();
+    }
+
+    // ---- true fullscreen (cover the whole monitor incl. taskbar) for karaoke ----
+    private WindowStyle _fsStyle; private ResizeMode _fsResize; private WindowState _fsState; private bool _fsTop; private double _fsMaxW, _fsMaxH; private bool _fsActive;
+    private void EnterFs()
+    {
+        if (_fsActive) return; _fsActive = true;
+        _fsStyle = WindowStyle; _fsResize = ResizeMode; _fsState = WindowState; _fsTop = Topmost; _fsMaxW = MaxWidth; _fsMaxH = MaxHeight;
+        WindowState = WindowState.Normal;
+        MaxWidth = double.PositiveInfinity; MaxHeight = double.PositiveInfinity;
+        WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; Topmost = true;
+        WindowState = WindowState.Maximized;
+    }
+    private void ExitFs()
+    {
+        if (!_fsActive) return; _fsActive = false;
+        WindowState = WindowState.Normal;
+        Topmost = _fsTop; WindowStyle = _fsStyle; ResizeMode = _fsResize; MaxWidth = _fsMaxW; MaxHeight = _fsMaxH;
+        WindowState = _fsState;
+    }
+
+    // Tint the karaoke background toward the album art's dominant colour (immersive, like the reference),
+    // kept dark enough that the lyrics stay readable.
+    private void ApplyKaraokeBackdrop(BitmapSource? art)
+    {
+        if (art is null) { KaraokeView.SetResourceReference(BackgroundProperty, "WindowBgBrush"); return; }
+        try
+        {
+            var c = AverageColor(art);
+            byte M(byte v, double f, double add) => (byte)Math.Clamp(v * f + add, 0, 255);
+            var top = Color.FromRgb(M(c.R, 0.42, 26), M(c.G, 0.42, 20), M(c.B, 0.42, 30));
+            var bot = Color.FromRgb(M(c.R, 0.16, 10), M(c.G, 0.16, 8), M(c.B, 0.16, 14));
+            var g = new LinearGradientBrush(top, bot, new Point(0, 0), new Point(0.3, 1));
+            KaraokeView.Background = g;
+        }
+        catch { KaraokeView.SetResourceReference(BackgroundProperty, "WindowBgBrush"); }
+    }
+
+    private void BuildKaraoke()
+    {
+        KaraokeLines.Children.Clear(); _kLines.Clear();
+        var lines = MusicPlayer.Lyrics;
+        if (lines.Count == 0)
+        {
+            KaraokeLines.Children.Add(new TextBlock { Text = "Không tìm thấy lời bài hát.", Foreground = (Brush)FindResource("MutedBrush"), FontSize = 26, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+            return;
+        }
+        var muted = new SolidColorBrush(Color.FromArgb(180, 238, 238, 244)); // light translucent dim (karaoke bg is always dark/tinted)
+        for (int i = 0; i < lines.Count; i++)
+        {
+            double start = lines[i].Time.TotalSeconds;
+            double end = i + 1 < lines.Count ? lines[i + 1].Time.TotalSeconds : start + 5;
+            double span = Math.Max(0.1, end - start);
+            var kl = new KLine { Start = start, End = end };
+            var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 1200, Margin = new Thickness(0, 14, 0, 14), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
+            kl.Panel = row;
+            var text = lines[i].Text ?? "";
+            int totalChars = 0; foreach (var ch in text) if (!char.IsWhiteSpace(ch)) totalChars++; if (totalChars == 0) totalChars = 1;
+            int seen = 0;
+            foreach (var word in text.Split(' '))
+            {
+                if (word.Length == 0) continue;
+                var wPanel = new StackPanel { Orientation = Orientation.Horizontal };
+                foreach (var ch in word)
+                {
+                    double lt = start + (seen + 0.5) / totalChars * span; seen++;
+                    var tt = new TranslateTransform(0, 0);
+                    var tb = new TextBlock { Text = ch.ToString(), FontSize = 40, FontWeight = FontWeights.Bold, Foreground = muted, Opacity = 0.5, RenderTransform = tt };
+                    wPanel.Children.Add(tb);
+                    kl.Letters.Add(new KLetter { Tb = tb, Tt = tt, Time = lt });
+                }
+                row.Children.Add(wPanel);
+                row.Children.Add(new TextBlock { Text = " ", FontSize = 40, FontWeight = FontWeights.Bold });
+            }
+            KaraokeLines.Children.Add(row);
+            _kLines.Add(kl);
+        }
+    }
+
+    private string _kTitle = "";
+    private void Karaoke_Tick(object? sender, EventArgs e)
+    {
+        if (KaraokeView.Visibility != Visibility.Visible) return;
+        if (MusicPlayer.Title != _kTitle) // song changed while karaoke open → refresh header, art and lyrics
+        {
+            _kTitle = MusicPlayer.Title;
+            KaraokeTitle.Text = string.IsNullOrEmpty(_kTitle) ? "—" : _kTitle;
+            KaraokeArtist.Text = MusicPlayer.Artist;
+            KaraokeArt.Source = MusicPlayer.Art;
+            ApplyKaraokeBackdrop(MusicPlayer.Art);
+            BuildKaraoke();
+        }
+        if (_kLines.Count == 0) return;
+        var now = DateTime.UtcNow; if ((now - _kLast).TotalMilliseconds < 16) return; _kLast = now;
+        double pos = MusicPlayer.Position.TotalSeconds;
+        var accent = (Brush)FindResource("AccentBrush");
+        var accentColor = ((SolidColorBrush)accent).Color;
+        var muted = new SolidColorBrush(Color.FromArgb(180, 238, 238, 244));
+        int activeIdx = -1;
+        for (int i = 0; i < _kLines.Count; i++) { if (_kLines[i].Start <= pos) activeIdx = i; else break; }
+        for (int i = 0; i < _kLines.Count; i++)
+        {
+            var kl = _kLines[i]; bool isActive = i == activeIdx;
+            kl.Panel.Opacity = isActive ? 1.0 : 0.4;
+            var st = (ScaleTransform)kl.Panel.RenderTransform; st.ScaleX = st.ScaleY = isActive ? 1.0 : 0.94;
+            if (isActive != kl.GlowOn)
+            {
+                kl.Panel.Effect = isActive ? new System.Windows.Media.Effects.DropShadowEffect { Color = accentColor, BlurRadius = 24, ShadowDepth = 0, Opacity = 0.85 } : null;
+                kl.GlowOn = isActive;
+            }
+            foreach (var L in kl.Letters)
+            {
+                bool lit = isActive && L.Time <= pos;
+                if (lit && !L.Lit)
+                {
+                    L.Lit = true; L.Tb.Foreground = accent; L.Tb.Opacity = 1.0;
+                    L.Tt.Y = -14; // letter-wave: pop up then spring back
+                    L.Tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(320)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.55 } });
+                }
+                else if (!lit && L.Lit)
+                {
+                    L.Lit = false; L.Tb.Foreground = muted; L.Tb.Opacity = isActive ? 0.55 : 0.5;
+                }
+                else if (!L.Lit)
+                {
+                    L.Tb.Foreground = muted; L.Tb.Opacity = isActive ? 0.55 : 0.5;
+                }
+            }
+        }
+        if (activeIdx >= 0)
+        {
+            var ap = _kLines[activeIdx].Panel;
+            double y = ap.TransformToVisual(KaraokeLines).Transform(new Point(0, 0)).Y;
+            double off = y + ap.ActualHeight / 2 - KaraokeScroll.ViewportHeight / 2;
+            KaraokeScroll.ScrollToVerticalOffset(Math.Max(0, off));
+        }
     }
 
     // ---- visualizer ----
@@ -1700,7 +1896,6 @@ public partial class DashboardWindow : Window
     private void MPrev(object sender, RoutedEventArgs e) => MusicPlayer.Prev();
     private void MNext(object sender, RoutedEventArgs e) => MusicPlayer.Next();
     private void MSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) => MusicPlayer.Seek(MSeek.Value);
-    private void MVol_Changed(object sender, RoutedPropertyChangedEventArgs<double> e) => MusicPlayer.SetVolume(e.NewValue);
     private void MRepeat_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Repeat = MRepeat.IsChecked == true;
     private void MShuffle_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Shuffle = MShuffle.IsChecked == true;
 
@@ -1836,6 +2031,7 @@ public partial class DashboardWindow : Window
 
     private void Dash_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && KaraokeView.Visibility == Visibility.Visible) { CloseKaraoke_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
         if (_capturingHk is null) return;
         if (e.Key == Key.Escape) { _capturingHk = null; HkHint.Visibility = Visibility.Collapsed; e.Handled = true; return; }
         if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt

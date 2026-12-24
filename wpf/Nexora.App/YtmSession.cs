@@ -16,6 +16,7 @@ public sealed class YtmSession
     public string Cookie { get; set; } = "";
     public int AuthUser { get; set; }
     public string? PageId { get; set; }
+    public string Avatar { get; set; } = "";
 
     private const string Origin = "https://music.youtube.com";
 
@@ -72,7 +73,7 @@ public sealed class YtmSession
         {
             var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
             {
-                ["cookie"] = Cookie, ["authUser"] = AuthUser, ["pageId"] = PageId ?? "",
+                ["cookie"] = Cookie, ["authUser"] = AuthUser, ["pageId"] = PageId ?? "", ["avatar"] = Avatar,
             });
             var enc = Protect(Encoding.UTF8.GetBytes(json));
             Directory.CreateDirectory(Path.GetDirectoryName(StorePath)!);
@@ -94,6 +95,7 @@ public sealed class YtmSession
                 Cookie = r.GetProperty("cookie").GetString() ?? "",
                 AuthUser = r.GetProperty("authUser").GetInt32(),
                 PageId = r.GetProperty("pageId").GetString(),
+                Avatar = r.TryGetProperty("avatar", out var av) ? (av.GetString() ?? "") : "",
             };
         }
         catch { return null; }

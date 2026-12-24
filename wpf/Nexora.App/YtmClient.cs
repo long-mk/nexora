@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -38,7 +39,8 @@ public sealed record YtmHome3(List<YtmChip> Chips, List<YtmRow> Rows);
 /// so we pick the AAC (itag 140) stream, which WPF's MediaPlayer plays directly over HTTP.
 public static class YtmClient
 {
-    private const string WebRemixVersion = "1.20240101.00.00";
+    private const string WebRemixVersion = "1.20260707.12.00";
+    private const string ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
     private const string VisionOsUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly Regex TimeRx = new(@"^\d{1,2}(:\d{2}){1,2}$", RegexOptions.Compiled);
@@ -64,6 +66,7 @@ public static class YtmClient
         using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        CaptureVisitor(doc.RootElement);
 
         var items = new List<YtmSong>();
         foreach (var el in FindAll(doc.RootElement, "musicResponsiveListItemRenderer"))
@@ -87,10 +90,11 @@ public static class YtmClient
         if (Session is { HasAuth: true }) Session.Apply(req);
         try
         {
-            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return (queries, songs);
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            var root = doc.RootElement;
+        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var root = doc.RootElement;
+
             var seenQ = new HashSet<string>();
             foreach (var key in new[] { "searchSuggestionRenderer", "historySuggestionRenderer" })
                 foreach (var r in FindAll(root, key))
@@ -219,41 +223,102 @@ public static class YtmClient
     /// Ordered home feed as titled rows of cards (songs + album/playlist/artist/video tiles) — web-style.
     public static async Task<YtmHome3> HomeRowsAsync(string? homeParams = null, CancellationToken ct = default)
     {
-        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = "FEmusic_home" };
-        if (!string.IsNullOrEmpty(homeParams)) body["params"] = homeParams;
-        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        if (Session is { HasAuth: true }) Session.Apply(req);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        var root = doc.RootElement;
-
+        const string BrowseUrl = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
         var chips = new List<YtmChip>();
-        foreach (var c in FindAll(root, "chipCloudChipRenderer"))
-        {
-            string t = Run0(c, "text");
-            string p = "";
-            if (c.TryGetProperty("navigationEndpoint", out var ep) && ep.TryGetProperty("browseEndpoint", out var be)
-                && be.TryGetProperty("params", out var pp) && pp.ValueKind == JsonValueKind.String) p = pp.GetString() ?? "";
-            if (!string.IsNullOrEmpty(t)) chips.Add(new YtmChip(t, p));
-        }
-
         var rows = new List<YtmRow>();
         var seenShelf = new HashSet<string>();
-        foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer", "MtwoRowGridRenderer" })
+
+        void Collect(JsonElement root)
         {
-            foreach (var sh in FindAll(root, key))
+            foreach (var c in FindAll(root, "chipCloudChipRenderer"))
             {
-                if (!seenShelf.Add(sh.ToString())) continue;
-                string title = ShelfTitle(sh);
-                var cards = ParseCards(sh, new HashSet<string>());
-                if (cards.Count > 0) rows.Add(new YtmRow(string.IsNullOrWhiteSpace(title) ? "Gợi ý cho bạn" : title, cards.Take(24).ToList(), ContinuationToken(sh)));
-                if (rows.Count >= 16) break;
+                string t = Run0(c, "text");
+                string p = "";
+                if (c.TryGetProperty("navigationEndpoint", out var ep) && ep.TryGetProperty("browseEndpoint", out var be)
+                    && be.TryGetProperty("params", out var pp) && pp.ValueKind == JsonValueKind.String) p = pp.GetString() ?? "";
+                if (!string.IsNullOrEmpty(t)) chips.Add(new YtmChip(t, p));
             }
-            if (rows.Count >= 16) break;
+            foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer", "MtwoRowGridRenderer" })
+            {
+                foreach (var sh in FindAll(root, key))
+                {
+                    if (rows.Count >= 16) return;
+                    if (!seenShelf.Add(sh.ToString())) continue;
+                    string title = ShelfTitle(sh);
+                    var cards = ParseCards(sh, new HashSet<string>());
+                    if (cards.Count > 0) rows.Add(new YtmRow(string.IsNullOrWhiteSpace(title) ? "Gợi ý cho bạn" : title, cards.Take(24).ToList(), ContinuationToken(sh)));
+                }
+            }
         }
+
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = "FEmusic_home" };
+        if (!string.IsNullOrEmpty(homeParams)) body["params"] = homeParams;
+        string? cont = null;
+        using (var req = Build(BrowseUrl, body, ("User-Agent", ChromeUA)))
+        {
+            if (Session is { HasAuth: true }) Session.Apply(req);
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            Collect(doc.RootElement);
+            CaptureVisitor(doc.RootElement);
+            cont = HomeContinuationToken(doc.RootElement);
+        }
+
+        // The personalized home spans multiple continuation pages (Aeri's home_more). Follow the PAGE-level
+        // continuation to gather the full feed instead of just the first 2 shelves.
+        int rounds = 0;
+        while (!string.IsNullOrEmpty(cont) && rows.Count < 12 && rounds < 5 && !ct.IsCancellationRequested)
+        {
+            rounds++;
+            var cbody = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["continuation"] = cont! };
+            try
+            {
+                using var creq = Build(BrowseUrl, cbody, ("User-Agent", ChromeUA));
+                if (Session is { HasAuth: true }) Session.Apply(creq);
+                using var cresp = await Http.SendAsync(creq, ct).ConfigureAwait(false);
+                if (!cresp.IsSuccessStatusCode) break;
+                using var cdoc = JsonDocument.Parse(await cresp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                int before = rows.Count;
+                Collect(cdoc.RootElement);
+                cont = HomeContinuationToken(cdoc.RootElement);
+                if (rows.Count == before) break; // no progress → stop
+            }
+            catch { break; }
+        }
+
         return new YtmHome3(chips, rows);
+    }
+
+    // The page-level continuation token that loads the NEXT shelves of the home feed.
+    private static string? HomeContinuationToken(JsonElement root)
+    {
+        if (root.TryGetProperty("contents", out var cont) && cont.TryGetProperty("singleColumnBrowseResultsRenderer", out var sc)
+            && sc.TryGetProperty("tabs", out var tabs) && tabs.ValueKind == JsonValueKind.Array)
+            foreach (var tab in tabs.EnumerateArray())
+                if (tab.TryGetProperty("tabRenderer", out var tr) && tr.TryGetProperty("content", out var tc)
+                    && tc.TryGetProperty("sectionListRenderer", out var slr) && slr.TryGetProperty("contents", out var slc) && slc.ValueKind == JsonValueKind.Array)
+                    foreach (var item in slc.EnumerateArray())
+                        if (item.TryGetProperty("continuationItemRenderer", out var cir)) { var t = CirToken(cir); if (t != null) return t; }
+
+        if (root.TryGetProperty("continuationContents", out var cc) && cc.TryGetProperty("sectionListContinuation", out var slc2))
+        {
+            if (slc2.TryGetProperty("continuations", out var conts) && conts.ValueKind == JsonValueKind.Array)
+                foreach (var c in conts.EnumerateArray())
+                    if (c.TryGetProperty("nextContinuationData", out var ncd) && ncd.TryGetProperty("continuation", out var cn) && cn.ValueKind == JsonValueKind.String) return cn.GetString();
+            if (slc2.TryGetProperty("contents", out var arr2) && arr2.ValueKind == JsonValueKind.Array)
+                foreach (var item in arr2.EnumerateArray())
+                    if (item.TryGetProperty("continuationItemRenderer", out var cir)) { var t = CirToken(cir); if (t != null) return t; }
+        }
+        return null;
+    }
+
+    private static string? CirToken(JsonElement cir)
+    {
+        if (cir.TryGetProperty("continuationEndpoint", out var ep) && ep.TryGetProperty("continuationCommand", out var cc)
+            && cc.TryGetProperty("token", out var tk) && tk.ValueKind == JsonValueKind.String) return tk.GetString();
+        if (cir.TryGetProperty("continuationCommand", out var cc2) && cc2.TryGetProperty("token", out var tk2) && tk2.ValueKind == JsonValueKind.String) return tk2.GetString();
+        return null;
     }
 
     // Extra feeds for a fuller guest home, fetched in parallel (so the page paints from HomeRowsAsync first).
@@ -523,31 +588,47 @@ public static class YtmClient
         return url;
     }
 
-    /// Resolve a playable AAC (itag 140) stream URL via the VISIONOS player client.
+    /// Cached InnerTube visitorData (from any response's responseContext). Required on the player request —
+    /// without it YouTube returns "Sign in to confirm you're not a bot" (LOGIN_REQUIRED). Matches Aeri.
+    public static string VisitorData { get; private set; } = "";
+    private static void CaptureVisitor(JsonElement root)
+    {
+        if (root.TryGetProperty("responseContext", out var rc) && rc.TryGetProperty("visitorData", out var v)
+            && v.ValueKind == JsonValueKind.String) { var s = v.GetString(); if (!string.IsNullOrEmpty(s)) VisitorData = s!; }
+    }
+
+    /// Resolve a playable AAC (itag 140) stream URL via the VISIONOS player client (Aeri's primary path:
+    /// plain, un-ciphered URLs that need no PO token — streamed directly, googlevideo serves all byte ranges).
     public static async Task<string?> GetAudioUrlAsync(string videoId, CancellationToken ct = default)
     {
+        var client = new Dictionary<string, object>
+        {
+            ["clientName"] = "VISIONOS", ["clientVersion"] = "1.02", ["deviceMake"] = "Apple",
+            ["deviceModel"] = "RealityDevice17,1", ["userAgent"] = VisionOsUA, ["osName"] = "visionOS",
+            ["osVersion"] = "26.5.23O471", ["hl"] = "en", ["gl"] = "US",
+        };
+        if (!string.IsNullOrEmpty(VisitorData)) client["visitorData"] = VisitorData;
         var body = new Dictionary<string, object>
         {
-            ["context"] = new Dictionary<string, object>
-            {
-                ["client"] = new Dictionary<string, object>
-                {
-                    ["clientName"] = "VISIONOS", ["clientVersion"] = "1.02", ["deviceMake"] = "Apple",
-                    ["deviceModel"] = "RealityDevice17,1", ["osName"] = "visionOS", ["osVersion"] = "26.5.23O471",
-                    ["hl"] = "en", ["gl"] = "US",
-                },
-            },
+            ["context"] = new Dictionary<string, object> { ["client"] = client },
             ["videoId"] = videoId, ["contentCheckOk"] = true, ["racyCheckOk"] = true,
         };
-        using var req = Build("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body,
-            ("User-Agent", VisionOsUA), ("X-YouTube-Client-Name", "101"), ("X-YouTube-Client-Version", "1.02"));
+        var headers = new List<(string, string)>
+        {
+            ("User-Agent", VisionOsUA), ("X-YouTube-Client-Name", "101"), ("X-YouTube-Client-Version", "1.02"),
+            ("Origin", "https://www.youtube.com"),
+        };
+        if (!string.IsNullOrEmpty(VisitorData)) headers.Add(("X-Goog-Visitor-Id", VisitorData));
+        using var req = Build("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers.ToArray());
+        if (Session is { HasAuth: true }) Session.Apply(req);
         using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         var root = doc.RootElement;
+        CaptureVisitor(root);
         if (!root.TryGetProperty("streamingData", out var sd) || !sd.TryGetProperty("adaptiveFormats", out var af)) return null;
 
-        // Prefer AAC-LC (140), then HE-AAC (139) — both mp4a that MediaPlayer decodes.
+        // Prefer AAC-LC (140), then HE-AAC (139) — both mp4a that MediaFoundationReader plays over the direct URL.
         foreach (uint want in new uint[] { 140, 139 })
             foreach (var f in af.EnumerateArray())
                 if (f.TryGetProperty("itag", out var it) && it.TryGetUInt32(out var v) && v == want
@@ -595,7 +676,20 @@ public static class YtmClient
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
         };
+        bool customClient = headers.Any(h => h.Item1.Equals("X-YouTube-Client-Name", StringComparison.OrdinalIgnoreCase));
         foreach (var (k, v) in headers) req.Headers.TryAddWithoutValidation(k, v);
+        // WEB_REMIX InnerTube calls to music.youtube.com need the web origin + client headers and a real browser UA,
+        // otherwise Google treats them as a generic client and returns the sparse guest feed (no personalization).
+        if (!customClient && url.Contains("music.youtube.com"))
+        {
+            req.Headers.Remove("User-Agent");
+            req.Headers.TryAddWithoutValidation("User-Agent", ChromeUA);
+            req.Headers.TryAddWithoutValidation("X-YouTube-Client-Name", "67");
+            req.Headers.TryAddWithoutValidation("X-YouTube-Client-Version", WebRemixVersion);
+            req.Headers.TryAddWithoutValidation("Origin", "https://music.youtube.com");
+            req.Headers.TryAddWithoutValidation("X-Origin", "https://music.youtube.com");
+            req.Headers.TryAddWithoutValidation("Referer", "https://music.youtube.com/");
+        }
         return req;
     }
 
