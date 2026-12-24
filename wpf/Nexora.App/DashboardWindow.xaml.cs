@@ -28,13 +28,14 @@ public partial class DashboardWindow : Window
     public DashboardWindow()
     {
         InitializeComponent();
-        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle, KaraokeBtn })
+        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle, KaraokeBtn, ImmersiveBtn })
             PressFx(btn, 0.9);
         for (int h = 0; h < 24; h++) ReminderTime.Items.Add($"{h:00}:00");
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
         ReminderDate.SelectedDate = DateTime.Today;
         PreviewKeyDown += Dash_PreviewKeyDown;
-        Loaded += (_, _) => { YtmClient.Session ??= YtmSession.Load(); UpdateLoginBtn(); ApplyModuleVisibility(); Show("overview"); };
+        Loaded += (_, _) => { YtmClient.Session ??= YtmSession.Load(); UpdateLoginBtn(); EnsureAccount(); ApplyModuleVisibility(); Show("overview");
+            if (Settings.Bool("music_immersive", false) && ModuleManager.IsEnabled("music")) ToggleImmersive(true); };
         ModuleManager.Changed += () => Dispatcher.Invoke(ApplyModuleVisibility);
         Theme.Changed += () => Dispatcher.Invoke(() =>
         {
@@ -122,6 +123,7 @@ public partial class DashboardWindow : Window
     private void Show(string page)
     {
         _page = page;
+        if (_immersive && page != "music") { ToggleImmersive(false); } // immersive is Music-only
         if (page != "music") StopAutoRefresh();
         HighlightNav(page);
         PageOverview.Visibility = On(page, "overview");
@@ -155,7 +157,7 @@ public partial class DashboardWindow : Window
 
     private static readonly Dictionary<string, (string title, string sub)> PageMeta = new()
     {
-        ["overview"] = ("Overview", "Tổng quan hệ thống & các module đang bật"),
+        ["overview"] = ("Overview", "Tổng quan hệ thống & các chức năng đang bật"),
         ["system"] = ("System", "Hiệu năng CPU / RAM / pin & phần cứng thời gian thực"),
         ["notif"] = ("Notifications", "Trung tâm thông báo"),
         ["prod"] = ("Productivity", "Công việc, ghi chú, hẹn giờ & Pomodoro"),
@@ -164,7 +166,7 @@ public partial class DashboardWindow : Window
         ["screen"] = ("Screen Tools", "Ảnh chụp màn hình"),
         ["music"] = ("Music", "Trình phát & phương tiện đang chạy"),
         ["shelf"] = ("File Shelf", "Kệ file nhanh"),
-        ["settings"] = ("Settings", "Giao diện, module, dữ liệu & phím tắt"),
+        ["settings"] = ("Settings", "Giao diện, chức năng, dữ liệu & phím tắt"),
     };
 
     private void SetPageMeta(string page)
@@ -211,6 +213,24 @@ public partial class DashboardWindow : Window
         CollapseBtn.HorizontalAlignment = _sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Right;
         CollapseBtn.Content = _sidebarCollapsed ? "\uE701" : "\uE700";
         CollapseBtn.ToolTip = _sidebarCollapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên";
+    }
+
+    // Immersive Music: hide sidebar + topbar so the Music page fills the whole window.
+    private bool _immersive;
+    private void Immersive_Click(object sender, RoutedEventArgs e) => ToggleImmersive(!_immersive);
+    private void ToggleImmersive(bool on)
+    {
+        if (on && !ModuleManager.IsEnabled("music")) return; // feature only exists while Music is enabled
+        _immersive = on;
+        if (on && _page != "music") Show("music");
+        double target = on ? 0 : (_sidebarCollapsed ? 68 : 236);
+        SidebarBorder.BeginAnimation(FrameworkElement.WidthProperty,
+            new DoubleAnimation(target, TimeSpan.FromMilliseconds(240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } });
+        Topbar.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        PagesHost.Margin = on ? new Thickness(0) : new Thickness(30, 6, 30, 24);
+        ImmersiveBtn.Content = on ? "\uE73F" : "\uE740";
+        ImmersiveBtn.ToolTip = on ? "Thoát chế độ toàn cửa sổ" : "Chiếm toàn cửa sổ";
+        Settings.Set("music_immersive", on ? "1" : "0"); // remember across launches
     }
 
     private void HighlightNav(string page)
@@ -1360,8 +1380,16 @@ public partial class DashboardWindow : Window
         if (MLoginBtn is not null) MLoginBtn.Content = signedIn ? "Đã đăng nhập" : "Đăng nhập Google";
         if (AccountBtn is not null && AccountGlyph is not null)
         {
-            AccountBtn.ToolTip = signedIn ? "Đã đăng nhập — bấm để mở menu" : "Đăng nhập Google";
+            var nm = YtmClient.Session?.Name;
+            AccountBtn.ToolTip = signedIn ? (string.IsNullOrWhiteSpace(nm) ? "Đã đăng nhập — bấm để mở menu" : nm) : "Đăng nhập Google";
             AccountGlyph.Foreground = signedIn ? (Brush)Application.Current.Resources["AccentBrush"] : (Brush)Application.Current.Resources["MutedBrush"];
+        }
+        if (AccountName is not null)
+        {
+            if (ReferenceEquals(AccountName.Tag, null)) { AccountName.SetResourceReference(TextBlock.ForegroundProperty, "FgBrush"); AccountName.Tag = "fg"; }
+            var nm = YtmClient.Session?.Name;
+            if (signedIn && !string.IsNullOrWhiteSpace(nm)) { AccountName.Text = nm; AccountName.Visibility = Visibility.Visible; }
+            else AccountName.Visibility = Visibility.Collapsed;
         }
         RefreshAvatar();
     }
@@ -1384,11 +1412,32 @@ public partial class DashboardWindow : Window
         });
     }
 
+    // Fetch Google name+avatar via the account API when signed in but not yet populated (e.g. older session).
+    private void EnsureAccount()
+    {
+        if (YtmClient.Session is not { HasAuth: true } s) return;
+        if (!string.IsNullOrEmpty(s.Avatar) && !string.IsNullOrEmpty(s.Name)) return;
+        _ = Task.Run(async () =>
+        {
+            var (nm, av) = await YtmClient.GetAccountAsync();
+            if (string.IsNullOrEmpty(nm) && string.IsNullOrEmpty(av)) return;
+            await Dispatcher.BeginInvoke(() =>
+            {
+                if (!string.IsNullOrEmpty(av)) YtmClient.Session!.Avatar = av;
+                if (!string.IsNullOrEmpty(nm)) YtmClient.Session!.Name = nm;
+                try { YtmClient.Session!.Save(); } catch { }
+                UpdateLoginBtn();
+            });
+        });
+    }
+
     private void AccountBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (YtmClient.Session is { HasAuth: true })
+        if (YtmClient.Session is { HasAuth: true } s)
         {
             AccountMenu.Children.Clear();
+            var who = string.IsNullOrWhiteSpace(s.Name) ? "Đã đăng nhập" : s.Name;
+            AccountMenu.Children.Add(new TextBlock { Text = who, FontWeight = FontWeights.SemiBold, FontSize = 14, Margin = new Thickness(4, 2, 4, 8), Foreground = (Brush)Application.Current.Resources["FgBrush"] });
             AccountMenu.Children.Add(BuildMenuRow("Đăng xuất", () => { AccountPopup.IsOpen = false; DoLogout(); }));
             AccountPopup.PlacementTarget = AccountBtn;
             AccountPopup.IsOpen = true;
@@ -1419,7 +1468,7 @@ public partial class DashboardWindow : Window
     private void MLogin_Click(object sender, RoutedEventArgs e)
     {
         var w = new YtmLoginWindow { Owner = this };
-        if (w.ShowDialog() == true) { UpdateLoginBtn(); _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đã đăng nhập."); }
+        if (w.ShowDialog() == true) { UpdateLoginBtn(); EnsureAccount(); _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đã đăng nhập."); }
     }
 
     // ---------------- queue panel ----------------
@@ -2156,6 +2205,7 @@ public partial class DashboardWindow : Window
     private void Dash_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && KaraokeView.Visibility == Visibility.Visible) { CloseKaraoke_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
+        if (e.Key == Key.Escape && _immersive) { ToggleImmersive(false); e.Handled = true; return; }
         if (_capturingHk is null) return;
         if (e.Key == Key.Escape) { _capturingHk = null; HkHint.Visibility = Visibility.Collapsed; e.Handled = true; return; }
         if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
@@ -2240,7 +2290,7 @@ public partial class DashboardWindow : Window
         ClipKeep.SelectedItem = keep;
 
         AboutInfo.Text = "NEXORA — trình đồng hành cho Windows (WPF + Rust core). Local-first, open-source-first.\n" +
-                         $"App {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · {J("modules.list").GetArrayLength()} modules · DB: {App.DbPath}";
+                         $"App {CoreNative.Version()} · ABI {CoreNative.AbiVersion()} · {J("modules.list").GetArrayLength()} chức năng · DB: {App.DbPath}";
         UpdateHkLabels();
         var di = J("data.info");
         DataInfo.Text = $"Dữ liệu: {di.GetProperty("notifications").GetInt64()} thông báo · " +
@@ -2272,7 +2322,9 @@ public partial class DashboardWindow : Window
         foreach (var m in J("modules.list").EnumerateArray())
         {
             string id = m.GetProperty("id").GetString()!;
-            if (id == "hardware-hud") continue; // merged into System; hide legacy toggle (no fake affordance)
+            // Infrastructure modules are always-on and not user-facing features → hide from the
+            // toggle list (a checkbox you shouldn't/can't meaningfully turn off is a fake affordance).
+            if (id == "hardware-hud" || id == "core" || id == "settings") continue;
             bool en = m.GetProperty("enabled").GetBoolean();
             var row = new Border
             {

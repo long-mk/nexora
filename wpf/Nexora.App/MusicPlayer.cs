@@ -93,7 +93,19 @@ public static class MusicPlayer
 
     static MusicPlayer()
     {
-        _posTimer.Tick += (_, _) => Raise();
+        _posTimer.Tick += (_, _) => { WatchStall(); Raise(); };
+    }
+
+    // Belt-and-suspenders: if playback is "playing" but the position stops advancing (a stall that neither
+    // ffmpeg's timeout nor EOF caught), give up on the track after ~15s and move on instead of freezing forever.
+    private static TimeSpan _lastPos;
+    private static int _stall;
+    private static void WatchStall()
+    {
+        if (!IsPlaying) { _stall = 0; return; }
+        var p = Position;
+        if (p == _lastPos && p != TimeSpan.Zero) { if (++_stall >= 30) { _stall = 0; _lastPos = default; Fail("Phát bị đứng — bỏ qua bài này."); Next(); } }
+        else { _stall = 0; _lastPos = p; }
     }
 
     /// Raise Changed on the UI thread (subscribers touch WPF visuals).
@@ -161,10 +173,27 @@ public static class MusicPlayer
     }
 
     // Play a YouTube stream via the in-process ffmpeg decoder (bundled shared DLLs → single process).
+    // The ffmpeg open + stream-probe runs on a background thread so the UI never freezes on a slow network.
     private static void PlayFfmpeg(string url, int gen, double startSeconds = 0)
     {
-        _ff = new FfmpegNative(url, startSeconds);
-        StartChain(_ff.Reader, gen);
+        _ = Task.Run(() =>
+        {
+            FfmpegNative ff;
+            try { ff = new FfmpegNative(url, startSeconds); }
+            catch (Exception ex)
+            {
+                var d = System.Windows.Application.Current?.Dispatcher;
+                d?.BeginInvoke(() => { if (gen != _gen) return; IsPlaying = false; _posTimer.Stop(); Fail("Không mở được luồng: " + ex.Message); Raise(); });
+                return;
+            }
+            if (gen != _gen) { try { ff.Dispose(); } catch { } return; }
+            var disp = System.Windows.Application.Current?.Dispatcher;
+            disp?.BeginInvoke(() =>
+            {
+                if (gen != _gen) { try { ff.Dispose(); } catch { } return; }
+                _ff = ff; StartChain(ff.Reader, gen);
+            });
+        });
     }
 
     private static void PlaySource(string source, int gen)
@@ -248,7 +277,7 @@ public static class MusicPlayer
             else PlayIndex(Index);
             return;
         }
-        if (IsPlaying) { _out.Pause(); IsPlaying = false; }
+        if (IsPlaying) { _out.Pause(); IsPlaying = false; _posTimer.Stop(); }
         else { _out.Play(); IsPlaying = true; _posTimer.Start(); }
         Raise();
     }

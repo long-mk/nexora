@@ -17,6 +17,7 @@ public sealed class YtmSession
     public int AuthUser { get; set; }
     public string? PageId { get; set; }
     public string Avatar { get; set; } = "";
+    public string Name { get; set; } = "";
 
     private const string Origin = "https://music.youtube.com";
 
@@ -36,7 +37,10 @@ public sealed class YtmSession
     }
 
     /// The Authorization header value, exactly as web clients build it.
-    public string Authorization()
+    public string Authorization() => Authorization(Origin);
+
+    /// Same, but for a request sent to a different origin (e.g. www.youtube.com account_menu needs the www origin).
+    public string Authorization(string origin)
     {
         long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var parts = new List<string>();
@@ -44,7 +48,7 @@ public sealed class YtmSession
         {
             var sid = Val(cookie);
             if (sid.Length == 0) continue;
-            var hash = SHA1.HashData(Encoding.UTF8.GetBytes($"{ts} {sid} {Origin}"));
+            var hash = SHA1.HashData(Encoding.UTF8.GetBytes($"{ts} {sid} {origin}"));
             var sb = new StringBuilder(hash.Length * 2);
             foreach (var b in hash) sb.Append(b.ToString("x2"));
             parts.Add($"{scheme} {ts}_{sb}");
@@ -73,7 +77,7 @@ public sealed class YtmSession
         {
             var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
             {
-                ["cookie"] = Cookie, ["authUser"] = AuthUser, ["pageId"] = PageId ?? "", ["avatar"] = Avatar,
+                ["cookie"] = Cookie, ["authUser"] = AuthUser, ["pageId"] = PageId ?? "", ["avatar"] = Avatar, ["name"] = Name,
             });
             var enc = Protect(Encoding.UTF8.GetBytes(json));
             Directory.CreateDirectory(Path.GetDirectoryName(StorePath)!);
@@ -96,6 +100,7 @@ public sealed class YtmSession
                 AuthUser = r.GetProperty("authUser").GetInt32(),
                 PageId = r.GetProperty("pageId").GetString(),
                 Avatar = r.TryGetProperty("avatar", out var av) ? (av.GetString() ?? "") : "",
+                Name = r.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "") : "",
             };
         }
         catch { return null; }

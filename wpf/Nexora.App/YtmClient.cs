@@ -126,6 +126,45 @@ public static class YtmClient
         return (queries, songs);
     }
 
+    // Signed-in Google account name + avatar, via YouTube's account_menu (stable, unlike scraping the page DOM).
+    public static async Task<(string Name, string Avatar)> GetAccountAsync(CancellationToken ct = default)
+    {
+        if (Session is not { HasAuth: true }) return ("", "");
+        var ctx = new Dictionary<string, object>
+        {
+            ["context"] = new Dictionary<string, object>
+            {
+                ["client"] = new Dictionary<string, object> { ["clientName"] = "WEB", ["clientVersion"] = "2.20250101.00.00" },
+                ["userAgent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", ["gl"] = "VN", ["hl"] = "vi",
+            },
+            ["allowFeatureSuggestions"] = false,
+        };
+        using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(ctx), Encoding.UTF8, "application/json"),
+        };
+        req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+        req.Headers.TryAddWithoutValidation("Origin", "https://www.youtube.com");
+        req.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
+        req.Headers.TryAddWithoutValidation("Cookie", Session.Cookie);
+        req.Headers.TryAddWithoutValidation("Authorization", Session.Authorization("https://www.youtube.com"));
+        req.Headers.TryAddWithoutValidation("X-Goog-AuthUser", Session.AuthUser.ToString());
+        try
+        {
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            string name = "", avatar = "";
+            foreach (var an in FindAll(doc.RootElement, "accountName"))
+                if (an.TryGetProperty("simpleText", out var st) && st.ValueKind == JsonValueKind.String) { name = st.GetString() ?? ""; break; }
+            foreach (var ap in FindAll(doc.RootElement, "accountPhoto"))
+                if (ap.TryGetProperty("thumbnails", out var th) && th.ValueKind == JsonValueKind.Array
+                    && th.GetArrayLength() > 0 && th[0].TryGetProperty("url", out var u)) { avatar = u.GetString() ?? ""; break; }
+            return (name, avatar);
+        }
+        catch { return ("", ""); }
+    }
+
     private static string ConcatRuns(JsonElement runs)
     {
         var sb = new StringBuilder();
@@ -333,15 +372,22 @@ public static class YtmClient
     // Extra feeds for a fuller guest home, fetched in parallel (so the page paints from HomeRowsAsync first).
     public static async Task<List<YtmRow>> HomeExtrasAsync(CancellationToken ct = default)
     {
-        var tasks = new[]
+        var taskList = new List<Task<List<YtmRow>>>
         {
-            BrowseShelfAsync("FEmusic_new_releases", "Album mới phát hành", ct),
-            BrowseShelfAsync("FEmusic_charts", "Xếp hạng", ct),
-            BrowseShelfAsync("FEmusic_explore", "Khám phá", ct),
+            BrowseRowsAsync("FEmusic_new_releases", "Album mới phát hành", 6, ct),
+            BrowseRowsAsync("FEmusic_charts", "Xếp hạng", 6, ct),
+            BrowseRowsAsync("FEmusic_explore", "Khám phá", 6, ct),
         };
+        // Account-specific shelves → more genuine personalisation when signed in.
+        if (Session is { HasAuth: true })
+        {
+            taskList.Add(BrowseRowsAsync("FEmusic_liked_videos", "Nhạc đã thích", 2, ct));
+            taskList.Add(BrowseRowsAsync("FEmusic_history", "Nghe gần đây", 2, ct));
+        }
+        var tasks = taskList.ToArray();
         var done = await Task.WhenAll(tasks).ConfigureAwait(false);
         var list = new List<YtmRow>();
-        foreach (var r in done) if (r is not null && r.Cards.Count > 0) list.Add(r);
+        foreach (var group in done) foreach (var r in group) if (r.Cards.Count > 0) list.Add(r);
         return list;
     }
 
@@ -366,17 +412,42 @@ public static class YtmClient
     }
 
     // A whole browse page (new releases / charts) flattened into one titled card row.
-    private static async Task<YtmRow?> BrowseShelfAsync(string browseId, string title, CancellationToken ct)
+    // Fetch a browse feed and split it into SEPARATE titled rows (one per shelf/carousel), like the home feed —
+    // so rich feeds (charts = Vietnam/Global/…, new releases = many carousels) contribute many shelves instead of
+    // being collapsed into a single row. Returns real content only (empty shelves dropped → no fake rows).
+    public static async Task<List<YtmRow>> BrowseRowsAsync(string browseId, string fallbackTitle, int maxRows = 8, CancellationToken ct = default)
     {
+        var result = new List<YtmRow>();
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
-        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        if (Session is { HasAuth: true }) Session.Apply(req);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode) return null;
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        var cards = ParseCards(doc.RootElement, new HashSet<string>());
-        return cards.Count > 0 ? new YtmRow(title, cards.Take(24).ToList(), "") : null;
+        try
+        {
+            using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, ("User-Agent", ChromeUA));
+            if (Session is { HasAuth: true }) Session.Apply(req);
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return result;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var root = doc.RootElement;
+            CaptureVisitor(root);
+            var seen = new HashSet<string>();
+            foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer", "MtwoRowGridRenderer" })
+                foreach (var sh in FindAll(root, key))
+                {
+                    if (result.Count >= maxRows) return result;
+                    if (!seen.Add(sh.ToString())) continue;
+                    string title = ShelfTitle(sh);
+                    if (string.IsNullOrWhiteSpace(title)) title = fallbackTitle;
+                    var cards = ParseCards(sh, new HashSet<string>());
+                    if (cards.Count >= 2) result.Add(new YtmRow(title, cards.Take(24).ToList(), ContinuationToken(sh)));
+                }
+            // Fallback: if the feed has no titled shelves but has loose cards, emit one row so it isn't empty.
+            if (result.Count == 0)
+            {
+                var loose = ParseCards(root, new HashSet<string>());
+                if (loose.Count > 0) result.Add(new YtmRow(fallbackTitle, loose.Take(24).ToList(), ""));
+            }
+        }
+        catch { }
+        return result;
     }
 
     // Cards (songs + two-row tiles) found within a scope, de-duplicated.

@@ -130,7 +130,7 @@
             </Grid>
 
             <!-- Topbar -->
-            <Grid Grid.Row="0" Margin="30,22,30,10">
+            <Grid Grid.Row="0" Margin="30,22,30,10" x:Name="Topbar">
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock x:Name="PageTitle" Text="Overview" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource FgBrush}"/>
                     <TextBlock x:Name="PageSubtitle" Text="" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,3,0,0"/>
@@ -439,8 +439,10 @@
                                         <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SuggestPanel"/></ScrollViewer>
                                     </Border>
                                 </Popup>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="MQueueToggle" Content="&#xE8FD;" ToolTip="Hàng đợi" Style="{StaticResource IconT}" Click="MQueueToggle_Click"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="AccountName" VerticalAlignment="Center" MaxWidth="150" TextTrimming="CharacterEllipsis" FontSize="13" FontWeight="SemiBold" Margin="0,0,10,0" Visibility="Collapsed"/>
+                        <Button x:Name="ImmersiveBtn" Content="&#xE740;" ToolTip="Chiếm toàn cửa sổ" Style="{StaticResource IconT}" Margin="0,0,8,0" Click="Immersive_Click"/>
+                        <Button x:Name="MQueueToggle" Content="&#xE8FD;" ToolTip="Hàng đợi" Style="{StaticResource IconT}" Click="MQueueToggle_Click"/>
                                     <Button x:Name="MRefreshBtn" Content="&#xE72C;" ToolTip="Làm mới gợi ý" Style="{StaticResource IconT}" Margin="8,0,0,0" Click="MRefresh_Click"/>
                                     <Button x:Name="AccountBtn" ToolTip="Tài khoản Google" Margin="8,0,0,0" Cursor="Hand" Width="34" Height="34" Click="AccountBtn_Click">
                                         <Button.Template>
@@ -690,7 +692,7 @@
 
                         <Border Style="{StaticResource SecCard}">
                             <StackPanel>
-                                <TextBlock Text="MODULES" Style="{StaticResource SecHdr}"/>
+                                <TextBlock Text="CHỨC NĂNG" Style="{StaticResource SecHdr}"/>
                                 <ItemsControl x:Name="ModuleList"/>
                             </StackPanel>
                         </Border>

@@ -68,19 +68,9 @@ public partial class YtmLoginWindow : Window
             foreach (var c in cookies) { if (sb.Length > 0) sb.Append("; "); sb.Append(c.Name).Append('=').Append(c.Value); }
             var sess = new YtmSession { Cookie = sb.ToString(), AuthUser = 0, PageId = null };
             if (!sess.HasAuth) { _saving = false; Status.Text = "Không tìm thấy cookie đăng nhập."; return; }
-            // Grab the real Google account avatar from the authenticated page (best-effort; falls back to the default glyph).
-            try
-            {
-                string js = "(function(){var s=['#avatar img','yt-img-shadow#avatar img','.yt-spec-avatar-shape img','img.js-slate-image','[aria-label*=Account i] img'];for(var i=0;i<s.length;i++){var e=document.querySelector(s[i]);if(e&&e.src&&/googleusercontent/.test(e.src))return e.src;}var a=[].slice.call(document.querySelectorAll('img')).map(function(x){return x.src;}).filter(function(x){return x&&x.indexOf('googleusercontent')>=0&&x.indexOf('-c-')>=0;});return a.length?a[0]:'';})()";
-                var raw = await Web.CoreWebView2.ExecuteScriptAsync(js);
-                if (!string.IsNullOrEmpty(raw) && raw != "\"\"")
-                {
-                    string url = raw.Trim('"').Replace("\\u003d", "=").Replace("\\/", "/");
-                    if (url.StartsWith("http")) sess.Avatar = url;
-                }
-            }
-            catch { }
             YtmClient.Session = sess;
+            // Fetch the real Google name + avatar via the account API (stable; the page DOM isn't loaded yet here).
+            try { var (nm, av) = await YtmClient.GetAccountAsync(); if (!string.IsNullOrEmpty(av)) sess.Avatar = av; if (!string.IsNullOrEmpty(nm)) sess.Name = nm; } catch { }
             sess.Save();
             DialogResult = true;
             Close();

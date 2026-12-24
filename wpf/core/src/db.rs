@@ -68,7 +68,6 @@ const MODULES: &[(&str, &str, i32, bool)] = &[
     ("core", "Core", 1, true),
     ("settings", "Settings", 1, true),
     ("system", "System", 2, true),
-    ("quick-settings", "Quick Settings", 2, false),
     ("music", "Music", 3, true),
     ("notifications", "Notifications", 4, false),
     ("clipboard", "Clipboard", 5, false),

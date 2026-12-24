@@ -21,6 +21,7 @@ public sealed unsafe class FfmpegNative : Stream
     private int _audioIdx = -1;
 
     private const int Rate = 44100, Chan = 2, Bits = 16;
+    private const string ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
     private static readonly long BytesPerSec = (long)Rate * Chan * (Bits / 8);
 
     // decode-thread-owned scratch (single frame PCM); no cross-thread sharing
@@ -90,7 +91,17 @@ public sealed unsafe class FfmpegNative : Stream
         ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR);
 
         AVFormatContext* fmt = null;
-        int rc = ffmpeg.avformat_open_input(&fmt, urlOrPath, null, null);
+        // Hard I/O timeout + auto-reconnect so a stalled network read returns an error (→ EOF → advance/retry)
+        // instead of blocking the decode thread forever and freezing playback. Critical for flaky links / other machines.
+        AVDictionary* opts = null;
+        ffmpeg.av_dict_set(&opts, "timeout", "12000000", 0);        // socket I/O timeout 12s (µs)
+        ffmpeg.av_dict_set(&opts, "rw_timeout", "12000000", 0);     // read/write timeout (generic)
+        ffmpeg.av_dict_set(&opts, "reconnect", "1", 0);
+        ffmpeg.av_dict_set(&opts, "reconnect_streamed", "1", 0);
+        ffmpeg.av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+        ffmpeg.av_dict_set(&opts, "user_agent", ChromeUA, 0);
+        int rc = ffmpeg.avformat_open_input(&fmt, urlOrPath, null, &opts);
+        ffmpeg.av_dict_free(&opts);
         if (rc < 0) throw new InvalidOperationException("avformat_open_input failed: " + rc);
         _fmt = fmt;
         try
