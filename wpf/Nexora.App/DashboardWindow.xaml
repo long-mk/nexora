@@ -530,7 +530,7 @@
                                     <Button Content="&#xE892;" Style="{StaticResource IconT}" Click="MPrev" x:Name="MPrevBtn"/>
                                     <Button x:Name="MPlayBtn" Content="&#xE768;" Style="{StaticResource IconT}" Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}" FontSize="18" Click="MToggle"/>
                                     <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext" x:Name="MNextBtn"/>
-                                    <ToggleButton x:Name="MRepeat" Content="&#xE8EE;" Style="{StaticResource IconToggle}" Checked="MRepeat_Chk" Unchecked="MRepeat_Chk"/>
+                                    <Button x:Name="MRepeat" Content="&#xE8EE;" ToolTip="Lặp lại" Style="{StaticResource IconT}" Click="MRepeat_Click"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -576,7 +576,7 @@
                                     <Button Content="&#xE892;" Style="{StaticResource IconT}" Click="MPrev" x:Name="NPPrevBtn"/>
                                     <Button x:Name="NPPlayBtn" Content="&#xE768;" Style="{StaticResource IconT}" Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}" FontSize="26" Width="52" Height="52" Click="MToggle"/>
                                     <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext" x:Name="NPNextBtn"/>
-                                    <ToggleButton x:Name="NPRepeat" Content="&#xE8EE;" Style="{StaticResource IconToggle}" Checked="MRepeat_Chk" Unchecked="MRepeat_Chk"/>
+                                    <Button x:Name="NPRepeat" Content="&#xE8EE;" ToolTip="Lặp lại" Style="{StaticResource IconT}" Click="MRepeat_Click"/>
                                 </StackPanel>
                                 <ToggleButton x:Name="EqToggle" Content="EQ" Style="{StaticResource IconToggle}" HorizontalAlignment="Center" Margin="0,16,0,0" Checked="EqToggle_Chk" Unchecked="EqToggle_Chk" ToolTip="Bộ cân bằng 10 dải"/>
                                 <StackPanel x:Name="EqPanel" Visibility="Collapsed" Margin="0,12,0,0">

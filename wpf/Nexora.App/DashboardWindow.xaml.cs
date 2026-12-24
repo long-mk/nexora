@@ -30,6 +30,7 @@ public partial class DashboardWindow : Window
         InitializeComponent();
         foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle, KaraokeBtn, ImmersiveBtn })
             PressFx(btn, 0.9);
+        UpdateRepeatUI();
         for (int h = 0; h < 24; h++) ReminderTime.Items.Add($"{h:00}:00");
         ReminderTime.SelectedIndex = Math.Min(23, DateTime.Now.Hour + 1);
         ReminderDate.SelectedDate = DateTime.Today;
@@ -1949,7 +1950,7 @@ public partial class DashboardWindow : Window
         NPArtist.Text = MusicPlayer.Artist;
         NPArtBig.Source = MusicPlayer.Art;
         NPPlayBtn.Content = MusicPlayer.IsPlaying ? "\uE769" : "\uE768";
-        NPShuffle.IsChecked = MusicPlayer.Shuffle; NPRepeat.IsChecked = MusicPlayer.Repeat;
+        NPShuffle.IsChecked = MusicPlayer.Shuffle; UpdateRepeatUI();
         var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
         if (!_npSeekDragging) { NPSeek.Maximum = Math.Max(1, dur.TotalSeconds); NPSeek.Value = Math.Min(pos.TotalSeconds, NPSeek.Maximum); }
         NPNow.Text = FmtTs(pos);
@@ -2069,7 +2070,29 @@ public partial class DashboardWindow : Window
     private void MPrev(object sender, RoutedEventArgs e) => MusicPlayer.Prev();
     private void MNext(object sender, RoutedEventArgs e) => MusicPlayer.Next();
     private void MSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) => MusicPlayer.Seek(MSeek.Value);
-    private void MRepeat_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Repeat = MRepeat.IsChecked == true;
+    private void MRepeat_Click(object sender, RoutedEventArgs e)
+    {
+        MusicPlayer.Repeat = MusicPlayer.Repeat switch
+        {
+            MusicPlayer.RepeatMode.Off => MusicPlayer.RepeatMode.All,
+            MusicPlayer.RepeatMode.All => MusicPlayer.RepeatMode.One,
+            _ => MusicPlayer.RepeatMode.Off,
+        };
+        UpdateRepeatUI();
+        SetStatus(MusicPlayer.Repeat switch { MusicPlayer.RepeatMode.All => "Lặp tất cả", MusicPlayer.RepeatMode.One => "Lặp 1 bài", _ => "Tắt lặp lại" });
+    }
+
+    // Reflect the 3-state repeat on both buttons: Off = dim repeat-all glyph, All = accent repeat-all, One = accent repeat-one.
+    private void UpdateRepeatUI()
+    {
+        var m = MusicPlayer.Repeat;
+        string glyph = m == MusicPlayer.RepeatMode.One ? "\uE8ED" : "\uE8EE";
+        var fg = m == MusicPlayer.RepeatMode.Off
+            ? (Brush)Application.Current.Resources["MutedBrush"]
+            : (Brush)Application.Current.Resources["AccentBrush"];
+        foreach (var b in new[] { MRepeat, NPRepeat })
+            if (b is not null) { b.Content = glyph; b.Foreground = fg; b.ToolTip = m switch { MusicPlayer.RepeatMode.All => "Lặp: tất cả", MusicPlayer.RepeatMode.One => "Lặp: 1 bài", _ => "Lặp: tắt" }; }
+    }
     private void MShuffle_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Shuffle = MShuffle.IsChecked == true;
 
     private static string HumanSize(long b) => b switch

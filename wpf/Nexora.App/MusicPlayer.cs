@@ -59,7 +59,8 @@ public static class MusicPlayer
     public static List<string> Playlist { get; private set; } = new();
     public static int Index { get; private set; } = -1;
     public static bool IsPlaying { get; private set; }
-    public static bool Repeat { get; set; }
+    public enum RepeatMode { Off, All, One }
+    public static RepeatMode Repeat { get; set; } = RepeatMode.Off;
     public static bool Shuffle { get; set; }
     private static readonly Random _rng = new();
     public static string? CurrentPath => (Index >= 0 && Index < Playlist.Count) ? Playlist[Index] : null;
@@ -233,7 +234,7 @@ public static class MusicPlayer
     {
         if (_manualStop) return; // deliberate stop / track switch / seek
         var d = System.Windows.Application.Current?.Dispatcher;
-        d?.BeginInvoke(() => { if (Repeat) ReplayCurrent(); else Next(); });
+        d?.BeginInvoke(() => { if (Repeat == RepeatMode.One) ReplayCurrent(); else Next(auto: true); });
     }
 
     public static void PlayIndex(int i)
@@ -394,16 +395,19 @@ public static class MusicPlayer
         }
     }
 
-    public static void Next()
+    public static void Next(bool auto = false)
     {
         if (UsingYouTube)
         {
             if (YtResults.Count == 0) return;
+            // Auto-advance with repeat OFF and no shuffle → stop at the last track (don't loop the list).
+            if (auto && Repeat == RepeatMode.Off && !Shuffle && YtIndex >= YtResults.Count - 1) { Stop(); return; }
             if (Shuffle && YtResults.Count > 1) { int n; do { n = _rng.Next(YtResults.Count); } while (n == YtIndex); PlayYt(n); }
             else PlayYt((YtIndex + 1 + YtResults.Count) % YtResults.Count);
             return;
         }
         if (Playlist.Count == 0) return;
+        if (auto && Repeat == RepeatMode.Off && !Shuffle && Index >= Playlist.Count - 1) { Stop(); return; }
         if (Shuffle && Playlist.Count > 1) { int n; do { n = _rng.Next(Playlist.Count); } while (n == Index); PlayIndex(n); }
         else PlayIndex((Index + 1 + Playlist.Count) % Playlist.Count);
     }

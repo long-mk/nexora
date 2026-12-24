@@ -8,13 +8,21 @@ cd D:\NEXORA-WORKSPACE
 # 1. Rust core (release) -> wpf/core/target/release/nexora_core.dll
 cd wpf\core; cargo build --release; cd ..\..
 
-# 2. Publish the WPF app as a self-contained single file
+# 2. FFmpeg shared DLLs (one-time; gitignored) -> wpf/Nexora.App/ffbin/
+#    Download a shared LGPL win64 build (BtbN/FFmpeg-Builds) and copy these 4 files:
+#      avcodec-63.dll  avformat-63.dll  avutil-61.dll  swresample-7.dll
+#    Without them the app still builds, but YouTube playback falls back to a less reliable
+#    temp-file + Media Foundation decoder.
+
+# 3. Publish the WPF app as a self-contained single file
 dotnet publish wpf\Nexora.App\Nexora.App.csproj -c Release -r win-x64 `
   --self-contained true -p:PublishSingleFile=true `
-  -p:IncludeNativeLibrariesForSelfExtract=true -o wpf\publish\win-x64
-#   -> wpf\publish\win-x64\Nexora.exe   (embeds nexora_core.dll; ~78 MB, no .NET needed on target)
+  -p:EnableCompressionInSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:IncludeAllContentForSelfExtract=true -o wpf\publish\win-x64
+#   -> wpf\publish\win-x64\Nexora.exe  (embeds nexora_core.dll + ffbin\*.dll; ~126 MB, no .NET needed)
 
-# 3. Installer (requires Inno Setup 6)
+# 4. Installer (requires Inno Setup 6)
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" wpf\installer\nexora.iss
 #   -> wpf\installer\Output\Nexora-Setup-<version>.exe
 ```
@@ -30,6 +38,11 @@ marked as latest with two assets:
 
 - `Nexora-Setup-<version>.exe` (installer)
 - `Nexora.exe` (portable self-contained)
+
+> **FFmpeg in CI:** the workflows do **not** currently fetch the FFmpeg shared DLLs, so a CI-built
+> release falls back to the Media Foundation decoder. To bundle the reliable ffmpeg engine, add a
+> step before publish that downloads a shared LGPL build and copies the four DLLs into
+> `wpf/Nexora.App/ffbin/` (e.g. via `curl`/`Expand-Archive` from a GitHub release asset).
 
 Publish a release:
 
