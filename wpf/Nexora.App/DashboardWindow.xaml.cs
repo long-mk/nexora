@@ -21,6 +21,10 @@ public partial class DashboardWindow : Window
     private static Brush Hover => (Brush)Application.Current.Resources["HoverBrush"];
     private static Brush Track => (Brush)Application.Current.Resources["TrackBrush"];
 
+    // Dynamic resource reference for code-built elements, so their colour follows a live
+    // theme switch even when Theme.Apply swaps the brush object (a captured snapshot would go stale).
+    private static void Ref(FrameworkElement e, DependencyProperty p, string key) => e.SetResourceReference(p, key);
+
     public DashboardWindow()
     {
         InitializeComponent();
@@ -32,7 +36,15 @@ public partial class DashboardWindow : Window
         PreviewKeyDown += Dash_PreviewKeyDown;
         Loaded += (_, _) => { YtmClient.Session ??= YtmSession.Load(); UpdateLoginBtn(); ApplyModuleVisibility(); Show("overview"); };
         ModuleManager.Changed += () => Dispatcher.Invoke(ApplyModuleVisibility);
-        Theme.Changed += () => Dispatcher.Invoke(() => { ApplyTitleBar(); ResetBackdrop(); Show(_page); }); // live light/dark switch from anywhere
+        Theme.Changed += () => Dispatcher.Invoke(() =>
+        {
+            ApplyTitleBar(); ResetBackdrop(); Show(_page);
+            // Lyrics/karaoke build their own per-line brushes from a colour snapshot, so they
+            // must be rebuilt on a theme switch or their text keeps the old (now invisible) colour.
+            _lastLine = -2; RenderLyrics();
+            if (NowPlaying.Visibility == Visibility.Visible) UpdateNowPlaying();
+            if (KaraokeView.Visibility == Visibility.Visible) BuildKaraoke();
+        }); // live light/dark switch from anywhere
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
@@ -775,7 +787,7 @@ public partial class DashboardWindow : Window
 
     private void LoadMusic()
     {
-        if (!_musicSubscribed) { _musicSubscribed = true; MusicPlayer.Changed += UpdateMusicUi; MusicPlayer.LyricsChanged += () => Dispatcher.Invoke(() => { _lastLine = -2; RenderLyrics(); if (NowPlaying.Visibility == Visibility.Visible) UpdateNowPlaying(); }); }
+        if (!_musicSubscribed) { _musicSubscribed = true; MusicPlayer.Changed += UpdateMusicUi; MusicPlayer.Failed += msg => Dispatcher.Invoke(() => SetStatus(msg)); MusicPlayer.LyricsChanged += () => Dispatcher.Invoke(() => { _lastLine = -2; RenderLyrics(); if (NowPlaying.Visibility == Visibility.Visible) UpdateNowPlaying(); }); }
         UpdateLoginBtn();
         _entered = true;
         MusicGate.Visibility = Visibility.Collapsed; // no login gate — show the feed immediately (login stays available in Thư viện)
@@ -921,7 +933,7 @@ public partial class DashboardWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 12, 12), Opacity = 0, IsHitTestVisible = false,
             Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, BlurRadius = 16, ShadowDepth = 4, Opacity = 0.55 },
-            Child = new TextBlock { Text = "\uE768", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 17, Foreground = System.Windows.Media.Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            Child = new TextBlock { Text = "\uE768", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 17, Foreground = (Brush)FindResource("OnAccentBrush"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         imgBox.Children.Add(play);
         card.MouseEnter += (_, _) => play.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(160)));
@@ -933,6 +945,13 @@ public partial class DashboardWindow : Window
         card.Child = sp;
         CardFx(card);
         card.MouseLeftButtonUp += (_, _) => PlayShown(s);
+        var cm = new ContextMenu();
+        var miPlay = new MenuItem { Header = "Phát ngay" };
+        miPlay.Click += (_, _) => PlayShown(s);
+        var miQ = new MenuItem { Header = "Thêm vào hàng đợi" };
+        miQ.Click += (_, _) => { MusicPlayer.Enqueue(s); SetStatus($"Đã thêm vào hàng đợi · {s.Title}"); };
+        cm.Items.Add(miPlay); cm.Items.Add(miQ);
+        card.ContextMenu = cm;
         return card;
     }
     private void PlayShown(YtmSong s)
@@ -1037,7 +1056,9 @@ public partial class DashboardWindow : Window
         sv.Content = strip;
 
         var hdr = new Grid { Margin = new Thickness(0, 6, 0, 8) };
-        hdr.Children.Add(new TextBlock { Text = row.Title, FontSize = 20, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResourceStatic("FgBrush"), VerticalAlignment = VerticalAlignment.Center });
+        var titleTb = new TextBlock { Text = row.Title, FontSize = 20, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResourceStatic("FgBrush"), VerticalAlignment = VerticalAlignment.Center };
+        Ref(titleTb, TextBlock.ForegroundProperty, "FgBrush");
+        hdr.Children.Add(titleTb);
         var arrows = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var left = new Button { Content = "\uE76B", Style = (Style)Application.Current.Resources["IconBtn"], Width = 30, Height = 30, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Lùi" };
         var right = new Button { Content = "\uE76C", Style = (Style)Application.Current.Resources["IconBtn"], Width = 30, Height = 30, ToolTip = "Tới" };
@@ -1069,8 +1090,10 @@ public partial class DashboardWindow : Window
         if (!string.IsNullOrEmpty(c.ThumbUrl)) gArt.Children.Add(img);
         art.Child = gArt;
         sp.Children.Add(art);
-        sp.Children.Add(new TextBlock { Text = c.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
-        if (!string.IsNullOrEmpty(c.Subtitle)) sp.Children.Add(new TextBlock { Text = c.Subtitle, Margin = new Thickness(2, 2, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        var ct = new TextBlock { Text = c.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap };
+        Ref(ct, TextBlock.ForegroundProperty, "FgBrush");
+        sp.Children.Add(ct);
+        if (!string.IsNullOrEmpty(c.Subtitle)) { var cs = new TextBlock { Text = c.Subtitle, Margin = new Thickness(2, 2, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis }; Ref(cs, TextBlock.ForegroundProperty, "MutedBrush"); sp.Children.Add(cs); }
         card.Child = sp;
 
         // Load art only when the card is actually realized (scrolled into view) → no off-screen download/decode bursts.
@@ -1120,20 +1143,24 @@ public partial class DashboardWindow : Window
         b.Click += (s, e) => MLogin_Click(s, e);
         DockPanel.SetDock(b, Dock.Right);
         dp.Children.Add(b);
-        dp.Children.Add(new TextBlock { Text = "Đăng nhập Google để thấy đầy đủ các kệ cá nhân hoá như YouTube Music — bản khách chỉ hiện vài kệ.", Foreground = (Brush)FindResource("MutedBrush"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
-        return new Border { Background = (Brush)FindResource("CardBrush"), BorderBrush = (Brush)FindResource("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 4, 0, 16), Child = dp };
+        var btxt = new TextBlock { Text = "Đăng nhập Google để thấy đầy đủ các kệ cá nhân hoá như YouTube Music — bản khách chỉ hiện vài kệ.", Foreground = (Brush)FindResource("MutedBrush"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }; Ref(btxt, TextBlock.ForegroundProperty, "MutedBrush");
+        dp.Children.Add(btxt);
+        var bcard = new Border { Background = (Brush)FindResource("CardBrush"), BorderBrush = (Brush)FindResource("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 4, 0, 16), Child = dp };
+        Ref(bcard, Border.BackgroundProperty, "CardBrush"); Ref(bcard, Border.BorderBrushProperty, "BorderBrush");
+        return bcard;
     }
 
     private static Border EmptyState(string title = "Chưa có nội dung", string sub = "Đăng nhập để nhận gợi ý cá nhân, hoặc bấm Làm mới.")
     {
         var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 40, 0, 40) };
-        sp.Children.Add(new TextBlock { Text = "\uE8D6", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 44, Foreground = (Brush)FindResourceStatic("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.6 });
-        sp.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResourceStatic("FgBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) });
-        sp.Children.Add(new TextBlock { Text = sub, FontSize = 13, Foreground = (Brush)FindResourceStatic("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
+        var g = new TextBlock { Text = "\uE8D6", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 44, Foreground = (Brush)FindResourceStatic("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.6 }; Ref(g, TextBlock.ForegroundProperty, "MutedBrush");
+        var t = new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResourceStatic("FgBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) }; Ref(t, TextBlock.ForegroundProperty, "FgBrush");
+        var s = new TextBlock { Text = sub, FontSize = 13, Foreground = (Brush)FindResourceStatic("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }; Ref(s, TextBlock.ForegroundProperty, "MutedBrush");
+        sp.Children.Add(g); sp.Children.Add(t); sp.Children.Add(s);
         return new Border { Child = sp, HorizontalAlignment = HorizontalAlignment.Stretch };
     }
 
-    private static TextBlock SectionHeader(string t) => new() { Text = t, FontSize = 22, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResourceStatic("FgBrush"), Margin = new Thickness(0, 20, 0, 12) };
+    private static TextBlock SectionHeader(string t) { var b = new TextBlock { Text = t, FontSize = 22, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResourceStatic("FgBrush"), Margin = new Thickness(0, 20, 0, 12) }; Ref(b, TextBlock.ForegroundProperty, "FgBrush"); return b; }
     private static Brush FindResourceStatic(string k) => (Brush)System.Windows.Application.Current.FindResource(k);
 
     private Button BuildChip(YtmChip c)
@@ -1159,11 +1186,12 @@ public partial class DashboardWindow : Window
         Grid.SetColumn(art, 0); g.Children.Add(art);
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) };
-        info.Children.Add(new TextBlock { Text = s.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
-        info.Children.Add(new TextBlock { Text = s.Artist, FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+        var stT = new TextBlock { Text = s.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis }; Ref(stT, TextBlock.ForegroundProperty, "FgBrush");
+        var stA = new TextBlock { Text = s.Artist, FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) }; Ref(stA, TextBlock.ForegroundProperty, "MutedBrush");
+        info.Children.Add(stT); info.Children.Add(stA);
         Grid.SetColumn(info, 1); g.Children.Add(info);
 
-        var dur = new TextBlock { Text = s.Duration, Foreground = (Brush)FindResource("MutedBrush"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        var dur = new TextBlock { Text = s.Duration, Foreground = (Brush)FindResource("MutedBrush"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center }; Ref(dur, TextBlock.ForegroundProperty, "MutedBrush");
         Grid.SetColumn(dur, 2); g.Children.Add(dur);
 
         var row = new Border { Child = g, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 6, 12, 6), Cursor = Cursors.Hand, Background = System.Windows.Media.Brushes.Transparent };
@@ -1185,8 +1213,9 @@ public partial class DashboardWindow : Window
         if (!string.IsNullOrEmpty(pl.ThumbUrl))
         { var bi = new BitmapImage(); bi.BeginInit(); bi.UriSource = new Uri(pl.ThumbUrl); bi.DecodePixelWidth = 300; bi.EndInit(); art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill }; }
         sp.Children.Add(art);
-        sp.Children.Add(new TextBlock { Text = pl.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap });
-        if (!string.IsNullOrEmpty(pl.Subtitle)) sp.Children.Add(new TextBlock { Text = pl.Subtitle, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        var pt = new TextBlock { Text = pl.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap }; Ref(pt, TextBlock.ForegroundProperty, "FgBrush");
+        sp.Children.Add(pt);
+        if (!string.IsNullOrEmpty(pl.Subtitle)) { var ps = new TextBlock { Text = pl.Subtitle, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis }; Ref(ps, TextBlock.ForegroundProperty, "MutedBrush"); sp.Children.Add(ps); }
         card.Child = sp;
         CardFx(card);
         card.MouseLeftButtonUp += async (_, _) =>
@@ -1458,23 +1487,61 @@ public partial class DashboardWindow : Window
     private void RenderQueue()
     {
         var list = MusicPlayer.YtResults;
-        if (list.Count == _qCount && MusicPlayer.YtIndex == _qIndex) return; // unchanged → skip full rebuild
-        _qCount = list.Count; _qIndex = MusicPlayer.YtIndex;
+        int cur = MusicPlayer.YtIndex;
+        bool changed = list.Count != _qCount || cur != _qIndex || _qSig != BuildSig(list);
+        _qCount = list.Count; _qIndex = cur; _qSig = BuildSig(list);
+        if (!changed) return; // unchanged → skip rebuild
         QueueList.Items.Clear();
         for (int i = 0; i < list.Count; i++)
         {
-            bool cur = i == MusicPlayer.YtIndex;
-            var b = new Border
+            bool isCur = i == cur;
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var txt = new TextBlock
             {
-                Background = cur ? (Brush)FindResource("AccentBrush") : System.Windows.Media.Brushes.Transparent,
-                CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(10, 0, 10, 6), Cursor = Cursors.Hand,
-                Child = new TextBlock { Text = $"{list[i].Title} — {list[i].Artist}", FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = cur ? System.Windows.Media.Brushes.White : (Brush)FindResource("FgBrush") },
+                Text = $"{list[i].Title} — {list[i].Artist}", FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = isCur ? (Brush)FindResource("OnAccentBrush") : (Brush)FindResource("FgBrush"),
             };
+            Grid.SetColumn(txt, 0); grid.Children.Add(txt);
+
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(btns, 1);
+            var style = (Style)Application.Current.Resources["IconBtn"];
+            Button Mk(string glyph, string tip, int idx, Action act)
+            {
+                var b = new Button { Content = glyph, ToolTip = tip, Width = 26, Height = 26, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Style = style, IsEnabled = idx >= 0 };
+                b.Click += (_, _) => act();
+                return b;
+            }
             int idx = i;
-            PressFx(b);
-            b.MouseLeftButtonUp += (_, _) => MusicPlayer.PlayYt(idx);
-            QueueList.Items.Add(b);
+            btns.Children.Add(Mk("\uE70E", "Lên", idx, () => MusicPlayer.MoveInQueue(idx, idx - 1)));
+            btns.Children.Add(Mk("\uE70D", "Xuống", idx, () => MusicPlayer.MoveInQueue(idx, idx + 1)));
+            btns.Children.Add(Mk("\uE74D", "Xóa", idx, () => MusicPlayer.RemoveFromQueue(idx)));
+            grid.Children.Add(btns);
+
+            var row = new Border
+            {
+                Background = isCur ? (Brush)FindResource("AccentBrush") : System.Windows.Media.Brushes.Transparent,
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 5, 8, 5), Margin = new Thickness(10, 0, 10, 6),
+                Cursor = Cursors.Hand, Child = grid,
+            };
+            row.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject d && FindButton(d) is null) MusicPlayer.PlayYt(idx); };
+            QueueList.Items.Add(row);
         }
+    }
+    private string _qSig = "";
+    private static string BuildSig(List<YtmSong> list)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < list.Count; i++) { sb.Append(list[i].VideoId).Append('|'); }
+        return sb.ToString();
+    }
+    private static Button? FindButton(DependencyObject? o)
+    {
+        while (o != null) { if (o is Button b) return b; o = System.Windows.Media.VisualTreeHelper.GetParent(o); }
+        return null;
     }
 
     // ---------------- now-playing sync ----------------
@@ -1513,10 +1580,12 @@ public partial class DashboardWindow : Window
     }
 
     // ---- Karaoke (full-screen, letter-by-letter wave + glow; behaviour re-implemented, not copied from Aeri) ----
-    private sealed class KLetter { public TextBlock Tb = null!; public TranslateTransform Tt = null!; public double Time; public bool Lit; }
-    private sealed class KLine { public FrameworkElement Panel = null!; public double Start, End; public readonly List<KLetter> Letters = new(); public bool GlowOn; }
+    private sealed class KLetter { public TextBlock Tb = null!; public TranslateTransform Tt = null!; public SolidColorBrush Brush = null!; public double Time; public double Amt; }
+    private sealed class KLine { public FrameworkElement Panel = null!; public TranslateTransform Slide = null!; public ScaleTransform Scale = null!; public double Start, End; public readonly List<KLetter> Letters = new(); public bool GlowOn; }
     private readonly List<KLine> _kLines = new();
     private bool _kHooked; private DateTime _kLast;
+    private int _kActiveIdx = -1;
+    private SolidColorBrush? _kAccent, _kMuted;
 
     private void Karaoke_Click(object sender, RoutedEventArgs e)
     {
@@ -1572,24 +1641,35 @@ public partial class DashboardWindow : Window
         catch { KaraokeView.SetResourceReference(BackgroundProperty, "WindowBgBrush"); }
     }
 
-    private void BuildKaraoke()
+    private void BuildKaraoke(IReadOnlyList<LrcLine>? overrideLines = null)
     {
-        KaraokeLines.Children.Clear(); _kLines.Clear();
-        var lines = MusicPlayer.Lyrics;
+        KaraokeLines.Children.Clear(); _kLines.Clear(); _kActiveIdx = -1;
+        _kAccent = (SolidColorBrush)FindResource("AccentBrush");
+        _kMuted = new SolidColorBrush(Color.FromArgb(180, 238, 238, 244)); // light translucent dim (karaoke bg is always dark/tinted)
+        var lines = overrideLines ?? MusicPlayer.Lyrics;
         if (lines.Count == 0)
         {
             KaraokeLines.Children.Add(new TextBlock { Text = "Không tìm thấy lời bài hát.", Foreground = (Brush)FindResource("MutedBrush"), FontSize = 26, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap });
             return;
         }
-        var muted = new SolidColorBrush(Color.FromArgb(180, 238, 238, 244)); // light translucent dim (karaoke bg is always dark/tinted)
+        var muted = _kMuted;
         for (int i = 0; i < lines.Count; i++)
         {
             double start = lines[i].Time.TotalSeconds;
             double end = i + 1 < lines.Count ? lines[i + 1].Time.TotalSeconds : start + 5;
             double span = Math.Max(0.1, end - start);
             var kl = new KLine { Start = start, End = end };
-            var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 1200, Margin = new Thickness(0, 14, 0, 14), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
-            kl.Panel = row;
+            var slide = new TranslateTransform(0, 26); var scale = new ScaleTransform(1, 1);
+            var row = new WrapPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                MaxWidth = 1400,
+                Margin = new Thickness(0, 22, 0, 22),
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                Opacity = 0.42,
+                RenderTransform = new TransformGroup { Children = { slide, scale } }
+            };
+            kl.Slide = slide; kl.Scale = scale; kl.Panel = row;
             var text = lines[i].Text ?? "";
             int totalChars = 0; foreach (var ch in text) if (!char.IsWhiteSpace(ch)) totalChars++; if (totalChars == 0) totalChars = 1;
             int seen = 0;
@@ -1601,12 +1681,13 @@ public partial class DashboardWindow : Window
                 {
                     double lt = start + (seen + 0.5) / totalChars * span; seen++;
                     var tt = new TranslateTransform(0, 0);
-                    var tb = new TextBlock { Text = ch.ToString(), FontSize = 40, FontWeight = FontWeights.Bold, Foreground = muted, Opacity = 0.5, RenderTransform = tt };
+                    var br = new SolidColorBrush(muted.Color); // per-letter brush mutated each frame for a smooth sweep
+                    var tb = new TextBlock { Text = ch.ToString(), FontSize = 44, FontWeight = FontWeights.Bold, Foreground = br, Opacity = 0.6, RenderTransform = tt };
                     wPanel.Children.Add(tb);
-                    kl.Letters.Add(new KLetter { Tb = tb, Tt = tt, Time = lt });
+                    kl.Letters.Add(new KLetter { Tb = tb, Tt = tt, Brush = br, Time = lt, Amt = 0 });
                 }
                 row.Children.Add(wPanel);
-                row.Children.Add(new TextBlock { Text = " ", FontSize = 40, FontWeight = FontWeights.Bold });
+                row.Children.Add(new TextBlock { Text = " ", FontSize = 44, FontWeight = FontWeights.Bold });
             }
             KaraokeLines.Children.Add(row);
             _kLines.Add(kl);
@@ -1627,50 +1708,82 @@ public partial class DashboardWindow : Window
             BuildKaraoke();
         }
         if (_kLines.Count == 0) return;
-        var now = DateTime.UtcNow; if ((now - _kLast).TotalMilliseconds < 16) return; _kLast = now;
+        var now = DateTime.UtcNow; _kLast = now; // run every render frame for smooth continuous motion
         double pos = MusicPlayer.Position.TotalSeconds;
-        var accent = (Brush)FindResource("AccentBrush");
-        var accentColor = ((SolidColorBrush)accent).Color;
-        var muted = new SolidColorBrush(Color.FromArgb(180, 238, 238, 244));
+
         int activeIdx = -1;
         for (int i = 0; i < _kLines.Count; i++) { if (_kLines[i].Start <= pos) activeIdx = i; else break; }
-        for (int i = 0; i < _kLines.Count; i++)
+
+        // Line-level + scroll changes only when the active line actually switches (not every frame).
+        if (activeIdx != _kActiveIdx)
         {
-            var kl = _kLines[i]; bool isActive = i == activeIdx;
-            kl.Panel.Opacity = isActive ? 1.0 : 0.4;
-            var st = (ScaleTransform)kl.Panel.RenderTransform; st.ScaleX = st.ScaleY = isActive ? 1.0 : 0.94;
-            if (isActive != kl.GlowOn)
+            if (_kActiveIdx >= 0 && _kActiveIdx < _kLines.Count) SetLineState(_kLines[_kActiveIdx], false);
+            if (activeIdx >= 0) SetLineState(_kLines[activeIdx], true);
+            _kActiveIdx = activeIdx;
+            if (activeIdx >= 0)
             {
-                kl.Panel.Effect = isActive ? new System.Windows.Media.Effects.DropShadowEffect { Color = accentColor, BlurRadius = 24, ShadowDepth = 0, Opacity = 0.85 } : null;
-                kl.GlowOn = isActive;
-            }
-            foreach (var L in kl.Letters)
-            {
-                bool lit = isActive && L.Time <= pos;
-                if (lit && !L.Lit)
-                {
-                    L.Lit = true; L.Tb.Foreground = accent; L.Tb.Opacity = 1.0;
-                    L.Tt.Y = -14; // letter-wave: pop up then spring back
-                    L.Tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(320)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.55 } });
-                }
-                else if (!lit && L.Lit)
-                {
-                    L.Lit = false; L.Tb.Foreground = muted; L.Tb.Opacity = isActive ? 0.55 : 0.5;
-                }
-                else if (!L.Lit)
-                {
-                    L.Tb.Foreground = muted; L.Tb.Opacity = isActive ? 0.55 : 0.5;
-                }
+                var ap = _kLines[activeIdx].Panel;
+                ap.UpdateLayout();
+                double y = ap.TransformToVisual(KaraokeLines).Transform(new Point(0, 0)).Y;
+                double off = y + ap.ActualHeight / 2 - KaraokeScroll.ViewportHeight / 2;
+                SmoothScroll.Of(KaraokeScroll, false).To(Math.Max(0, off), 140); // eased, not a hard jump
             }
         }
+
+        // Letter-level: continuous highlight sweep on the active line — each letter's colour, opacity and
+        // rise are interpolated by how far the playhead has passed it, so motion is smooth (not a hard snap).
         if (activeIdx >= 0)
         {
-            var ap = _kLines[activeIdx].Panel;
-            double y = ap.TransformToVisual(KaraokeLines).Transform(new Point(0, 0)).Y;
-            double off = y + ap.ActualHeight / 2 - KaraokeScroll.ViewportHeight / 2;
-            KaraokeScroll.ScrollToVerticalOffset(Math.Max(0, off));
+            var kl = _kLines[activeIdx];
+            var ac = _kAccent!.Color; var mu = _kMuted!.Color;
+            const double fade = 0.30; // seconds for a letter to fully light
+            foreach (var L in kl.Letters)
+            {
+                double amt = (pos - L.Time) / fade;
+                amt = amt <= 0 ? 0 : (amt >= 1 ? 1 : amt);
+                if (amt == L.Amt) continue; // unchanged since last frame
+                L.Amt = amt;
+                L.Brush.Color = LerpColor(mu, ac, amt);
+                L.Tb.Opacity = 0.5 + 0.5 * amt;
+                L.Tt.Y = (1 - amt) * 6; // gentle rise into place as it lights
+            }
         }
     }
+
+    private static Color LerpColor(Color a, Color b, double t) => Color.FromArgb(
+        (byte)(a.A + (b.A - a.A) * t), (byte)(a.R + (b.R - a.R) * t),
+        (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
+
+    // Set a karaoke line's active/inactive look with motion (slide + fade + scale + glow), and reset its letters when dimming.
+    private void SetLineState(KLine kl, bool active)
+    {
+        if (active)
+        {
+            Animate(kl.Panel, UIElement.OpacityProperty, 1.0, 280);
+            Animate(kl.Slide, TranslateTransform.YProperty, 0.0, 340, new CubicEase { EasingMode = EasingMode.EaseOut });
+            Animate(kl.Scale, ScaleTransform.ScaleXProperty, 1.0, 340, new CubicEase { EasingMode = EasingMode.EaseOut });
+            Animate(kl.Scale, ScaleTransform.ScaleYProperty, 1.0, 340, new CubicEase { EasingMode = EasingMode.EaseOut });
+            if (!kl.GlowOn)
+            {
+                kl.Panel.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = _kAccent?.Color ?? Colors.White, BlurRadius = 14, ShadowDepth = 0, Opacity = 0.75 };
+                kl.GlowOn = true;
+            }
+        }
+        else
+        {
+            Animate(kl.Panel, UIElement.OpacityProperty, 0.42, 320);
+            Animate(kl.Slide, TranslateTransform.YProperty, -26.0, 360);
+            Animate(kl.Scale, ScaleTransform.ScaleXProperty, 0.94, 360);
+            Animate(kl.Scale, ScaleTransform.ScaleYProperty, 0.94, 360);
+            if (kl.GlowOn) { kl.Panel.Effect = null; kl.GlowOn = false; }
+            var mu = _kMuted!.Color;
+            foreach (var L in kl.Letters) { L.Amt = 0; L.Brush.Color = mu; L.Tb.Opacity = 0.5; L.Tt.Y = 0; }
+        }
+    }
+    private static void Animate(UIElement t, DependencyProperty dp, double to, int ms, IEasingFunction? ease = null)
+        => t.BeginAnimation(dp, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease });
+    private static void Animate(System.Windows.Media.Animation.Animatable t, DependencyProperty dp, double to, int ms, IEasingFunction? ease = null)
+        => t.BeginAnimation(dp, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease });
 
     // ---- visualizer ----
     private bool _vizBuilt, _vizHooked;
@@ -1778,7 +1891,8 @@ public partial class DashboardWindow : Window
     }
 
     private bool _npSeekDragging;
-    private readonly List<TextBlock> _lyricLines = new();
+    private sealed class NPLine { public TextBlock Tb = null!; public SolidColorBrush Brush = null!; public ScaleTransform Sc = null!; public TimeSpan Time; public bool Active; }
+    private readonly List<NPLine> _lyricLines = new();
 
     private void UpdateNowPlaying()
     {
@@ -1796,26 +1910,30 @@ public partial class DashboardWindow : Window
 
     private void RenderLyrics()
     {
-        NPLyrics.Children.Clear(); _lyricLines.Clear();
+        NPLyrics.Children.Clear(); _lyricLines.Clear(); _lastLine = -2;
         var lines = MusicPlayer.Lyrics;
         if (lines.Count == 0)
         {
             NPLyrics.Children.Add(new TextBlock { Text = "Không tìm thấy lời bài hát.", Foreground = (Brush)Application.Current.Resources["MutedBrush"], FontSize = 14, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap });
             return;
         }
+        var mutedC = ((SolidColorBrush)Application.Current.Resources["MutedBrush"]).Color;
         foreach (var l in lines)
         {
+            var sc = new ScaleTransform(1, 1);
+            var br = new SolidColorBrush(mutedC);
             var tb = new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(l.Text) ? "♪" : l.Text,
-                Foreground = (Brush)Application.Current.Resources["MutedBrush"],
-                FontSize = 16, FontWeight = FontWeights.Normal, Opacity = 0.55,
+                Foreground = br,
+                FontSize = 16, FontWeight = FontWeights.Normal, Opacity = 0.82,
                 Margin = new Thickness(0, 9, 0, 9), TextWrapping = TextWrapping.Wrap,
-                Cursor = System.Windows.Input.Cursors.Hand, Tag = l.Time,
+                RenderTransformOrigin = new Point(0, 0.5), RenderTransform = sc,
+                Cursor = System.Windows.Input.Cursors.Hand,
             };
             var t = l.Time;
             tb.MouseLeftButtonUp += (_, _) => MusicPlayer.Seek(t.TotalSeconds);
-            _lyricLines.Add(tb);
+            _lyricLines.Add(new NPLine { Tb = tb, Brush = br, Sc = sc, Time = t, Active = false });
             NPLyrics.Children.Add(tb);
         }
     }
@@ -1827,18 +1945,24 @@ public partial class DashboardWindow : Window
         int idx = MusicPlayer.CurrentLineIndex(pos);
         if (idx == _lastLine) return;
         _lastLine = idx;
-        var accent = (Brush)Application.Current.Resources["AccentBrush"];
-        var muted = (Brush)Application.Current.Resources["MutedBrush"];
+        var accentC = ((SolidColorBrush)Application.Current.Resources["AccentBrush"]).Color;
+        var mutedC = ((SolidColorBrush)Application.Current.Resources["MutedBrush"]).Color;
         for (int i = 0; i < _lyricLines.Count; i++)
         {
-            bool on = i == idx;
-            _lyricLines[i].Foreground = on ? accent : muted;
-            _lyricLines[i].FontSize = on ? 20 : 16;
-            _lyricLines[i].FontWeight = on ? FontWeights.Bold : FontWeights.Normal;
-            _lyricLines[i].Opacity = on ? 1.0 : 0.5;
+            var np = _lyricLines[i]; bool on = i == idx;
+            if (on == np.Active) continue; // only animate lines whose state actually flips
+            np.Active = on;
+            np.Brush.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(on ? accentC : mutedC, TimeSpan.FromMilliseconds(260)));
+            np.Tb.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(on ? 1.0 : 0.82, TimeSpan.FromMilliseconds(260)));
+            np.Sc.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(on ? 1.05 : 1.0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            np.Sc.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(on ? 1.05 : 1.0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
         if (idx >= 0 && idx < _lyricLines.Count)
-            NPLyricsScroll.ScrollToVerticalOffset(_lyricLines[idx].TransformToVisual(NPLyrics).Transform(new Point(0, 0)).Y - 60);
+        {
+            var tb = _lyricLines[idx].Tb; tb.UpdateLayout();
+            double off = tb.TransformToVisual(NPLyrics).Transform(new Point(0, 0)).Y - NPLyricsScroll.ViewportHeight / 2 + tb.ActualHeight / 2;
+            SmoothScroll.Of(NPLyricsScroll, false).To(Math.Max(0, off), 200); // eased auto-scroll
+        }
     }
 
     // Animate the backdrop toward the album art's dominant colour, tinted over a theme-appropriate base.

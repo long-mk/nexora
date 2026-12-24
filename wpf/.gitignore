@@ -5,8 +5,14 @@ core/target/
 **/bin/
 **/obj/
 **/publish/
+**/publish_ff/
+**/pub_native/
+**/pub_one/
 **/dist/
 installer/Output/
+
+# Bundled ffmpeg shared DLLs (~116MB) — placed here before publish (not tracked in git)
+Nexora.App/ffbin/
 
 # Local runtime data (should live under %LOCALAPPDATA%, but guard anyway)
 *.db

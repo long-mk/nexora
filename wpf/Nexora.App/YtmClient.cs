@@ -45,6 +45,15 @@ public static class YtmClient
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly Regex TimeRx = new(@"^\d{1,2}(:\d{2}){1,2}$", RegexOptions.Compiled);
 
+    /// Parse a YouTube duration string ("3:16", "1:02:45") to seconds; 0 if unknown.
+    public static double ParseDuration(string? d)
+    {
+        if (string.IsNullOrWhiteSpace(d)) return 0;
+        int s = 0;
+        foreach (var p in d!.Split(':')) if (int.TryParse(p.Trim(), out int v)) s = s * 60 + v;
+        return s;
+    }
+
     /// Signed-in session for personal endpoints (liked/history/library); null when signed out.
     public static YtmSession? Session;
 
@@ -328,6 +337,7 @@ public static class YtmClient
         {
             BrowseShelfAsync("FEmusic_new_releases", "Album mới phát hành", ct),
             BrowseShelfAsync("FEmusic_charts", "Xếp hạng", ct),
+            BrowseShelfAsync("FEmusic_explore", "Khám phá", ct),
         };
         var done = await Task.WhenAll(tasks).ConfigureAwait(false);
         var list = new List<YtmRow>();
@@ -598,8 +608,20 @@ public static class YtmClient
     }
 
     /// Resolve a playable AAC (itag 140) stream URL via the VISIONOS player client (Aeri's primary path:
-    /// plain, un-ciphered URLs that need no PO token — streamed directly, googlevideo serves all byte ranges).
+    /// plain, un-ciphered URLs, streamed directly — no PO token, no file). Self-heals visitorData so
+    /// playback is reliable (not "sometimes silent"): if the first call lacks a valid visitorData, the
+    /// response still returns one in responseContext, so we retry once with it.
     public static async Task<string?> GetAudioUrlAsync(string videoId, CancellationToken ct = default)
+    {
+        string? before = VisitorData;
+        var url = await TryPlayerUrl(videoId, ct).ConfigureAwait(false);
+        if (url != null) return url;
+        if (!string.IsNullOrEmpty(VisitorData) && VisitorData != before)
+            url = await TryPlayerUrl(videoId, ct).ConfigureAwait(false);
+        return url;
+    }
+
+    private static async Task<string?> TryPlayerUrl(string videoId, CancellationToken ct)
     {
         var client = new Dictionary<string, object>
         {
@@ -619,36 +641,69 @@ public static class YtmClient
             ("Origin", "https://www.youtube.com"),
         };
         if (!string.IsNullOrEmpty(VisitorData)) headers.Add(("X-Goog-Visitor-Id", VisitorData));
-        using var req = Build("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers.ToArray());
-        if (Session is { HasAuth: true }) Session.Apply(req);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        var root = doc.RootElement;
-        CaptureVisitor(root);
-        if (!root.TryGetProperty("streamingData", out var sd) || !sd.TryGetProperty("adaptiveFormats", out var af)) return null;
+        try
+        {
+            using var req = Build("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers.ToArray());
+            if (Session is { HasAuth: true }) Session.Apply(req);
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var root = doc.RootElement;
+            CaptureVisitor(root); // responseContext.visitorData is present even on LOGIN_REQUIRED → enables retry
+            if (!root.TryGetProperty("streamingData", out var sd) || !sd.TryGetProperty("adaptiveFormats", out var af)) return null;
 
-        // Prefer AAC-LC (140), then HE-AAC (139) — both mp4a that MediaFoundationReader plays over the direct URL.
-        foreach (uint want in new uint[] { 140, 139 })
-            foreach (var f in af.EnumerateArray())
-                if (f.TryGetProperty("itag", out var it) && it.TryGetUInt32(out var v) && v == want
-                    && f.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String)
-                    return url.GetString();
-        return null;
+            foreach (uint want in new uint[] { 140, 139 })
+                foreach (var f in af.EnumerateArray())
+                    if (f.TryGetProperty("itag", out var it) && it.TryGetUInt32(out var v) && v == want
+                        && f.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String)
+                        return url.GetString();
+            return null;
+        }
+        catch { return null; }
+    }
+
+    /// Download the full audio stream bytes (googlevideo needs a Range header). Used to feed the native Rust engine.
+    public static async Task<byte[]?> GetStreamBytesAsync(string url, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", VisionOsUA);
+            req.Headers.TryAddWithoutValidation("Range", "bytes=0-1000000000");
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            return bytes.Length > 1024 ? bytes : null;
+        }
+        catch { return null; }
     }
 
     /// Download album art into a frozen BitmapSource (usable across threads). Null on failure.
     /// Bounded concurrency + small cache so fast scrolling doesn't saturate the network or stutter.
     private static readonly System.Threading.SemaphoreSlim ArtGate = new(4, 4);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, BitmapSource?> ArtCache = new();
+    // Bounded FIFO art cache so long sessions don't grow RAM without limit (each bitmap ~176px).
+    private const int ArtCacheCap = 400;
+    private static readonly System.Collections.Generic.Dictionary<string, BitmapSource?> ArtCache = new();
+    private static readonly System.Collections.Generic.Queue<string> ArtOrder = new();
+    private static readonly object ArtLock = new();
+    private static void ArtCachePut(string key, BitmapSource? bmp)
+    {
+        lock (ArtLock)
+        {
+            if (!ArtCache.ContainsKey(key)) ArtOrder.Enqueue(key);
+            ArtCache[key] = bmp;
+            while (ArtOrder.Count > ArtCacheCap) { var old = ArtOrder.Dequeue(); ArtCache.Remove(old); }
+        }
+    }
+    private static bool ArtCacheGet(string key, out BitmapSource? bmp) { lock (ArtLock) return ArtCache.TryGetValue(key, out bmp); }
     public static async Task<BitmapSource?> GetArtAsync(string url, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(url)) return null;
-        if (ArtCache.TryGetValue(url, out var cached)) return cached;
+        if (ArtCacheGet(url, out var cached)) return cached;
         await ArtGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (ArtCache.TryGetValue(url, out cached)) return cached; // another task filled it while we waited
+            if (ArtCacheGet(url, out cached)) return cached; // another task filled it while we waited
             using var resp = await Http.GetAsync(url, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
@@ -663,7 +718,7 @@ public static class YtmClient
                 img.Freeze();
                 return (BitmapSource)img;
             }, ct).ConfigureAwait(false);
-            ArtCache[url] = bmp;
+            ArtCachePut(url, bmp);
             return bmp;
         }
         catch { return null; }

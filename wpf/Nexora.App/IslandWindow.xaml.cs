@@ -921,7 +921,7 @@ public partial class IslandWindow : Window
         if (art is not null)
             b.Background = new ImageBrush(art) { Stretch = Stretch.UniformToFill };
         else
-            b.Child = new TextBlock { Text = "\uEC4F", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = glyphSize, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            b.Child = new TextBlock { Text = "\uEC4F", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = glyphSize, Foreground = (Brush)FindResource("OnAccentBrush"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         return b;
     }
 

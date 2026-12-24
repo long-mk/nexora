@@ -18,6 +18,14 @@ public static class MusicPlayer
 {
     private static readonly DispatcherTimer _posTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     public static event Action? Changed;
+    public static event Action<string>? Failed;              // user-facing playback error
+    public static string? LastError { get; private set; }
+    private static void Fail(string msg)
+    {
+        LastError = msg;
+        var d = System.Windows.Application.Current?.Dispatcher;
+        if (d is null || d.CheckAccess()) Failed?.Invoke(msg); else d.BeginInvoke(() => Failed?.Invoke(msg));
+    }
 
     private static WasapiOut? _out;
     private static WaveStream? _reader;
@@ -25,6 +33,28 @@ public static class MusicPlayer
     private static double _vol = 1.0; // app plays at full; Windows system volume controls it (no in-app slider)
     private static volatile bool _manualStop;   // true while stopping/seeking/switching (suppress end-advance)
     private static int _gen;                    // playback generation, to drop superseded opens
+
+    // Reliable YouTube playback via the in-process ffmpeg decoder (FfmpegNative). If its DLLs are
+    // somehow unavailable, falls back to buffering to a temp file + MediaFoundationReader.
+    private static string? _tempAudio;
+    private static void PlayStream(string url)
+    {
+        DisposePlayback();
+        _manualStop = false;
+        _posTimer.Start();
+        Raise();
+        if (FfmpegNative.Available) { PlayFfmpeg(url, ++_gen); return; }
+        // Fallback (no ffmpeg): buffer to a temp file, decode with MediaFoundationReader.
+        _ = Task.Run(async () =>
+        {
+            var bytes = await YtmClient.GetStreamBytesAsync(url);
+            if (bytes is null) { IsPlaying = false; Fail("Không tải được luồng nhạc (mạng/YouTube lỗi)."); Raise(); return; }
+            string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexora_" + Guid.NewGuid().ToString("N") + ".m4a");
+            try { await System.IO.File.WriteAllBytesAsync(tmp, bytes); } catch (Exception ex) { IsPlaying = false; Fail("Lỗi bộ đệm audio: " + ex.Message); Raise(); return; }
+            _tempAudio = tmp;
+            PlaySource(tmp, ++_gen);
+        });
+    }
 
     public static List<string> Playlist { get; private set; } = new();
     public static int Index { get; private set; } = -1;
@@ -35,10 +65,12 @@ public static class MusicPlayer
     public static string? CurrentPath => (Index >= 0 && Index < Playlist.Count) ? Playlist[Index] : null;
     public static string CurrentName => CurrentPath is null ? "" : Path.GetFileNameWithoutExtension(CurrentPath!);
 
-    public static TimeSpan Position => _reader is { } r && r.WaveFormat.AverageBytesPerSecond > 0
-        ? TimeSpan.FromSeconds(r.Position / (double)r.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero;
-    public static TimeSpan Duration => _reader is { } r && r.Length > 0 && r.WaveFormat.AverageBytesPerSecond > 0
-        ? TimeSpan.FromSeconds(r.Length / (double)r.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero;
+    public static TimeSpan Position => _ff is { } ff
+        ? TimeSpan.FromSeconds(ff.PlaySeconds)
+        : (_reader is { } r && r.WaveFormat.AverageBytesPerSecond > 0 ? TimeSpan.FromSeconds(r.Position / (double)r.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero);
+    public static TimeSpan Duration => _ff is { } ffd
+        ? TimeSpan.FromSeconds(ffd.Duration)
+        : (_reader is { } r2 && r2.Length > 0 && r2.WaveFormat.AverageBytesPerSecond > 0 ? TimeSpan.FromSeconds(r2.Length / (double)r2.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero);
 
     // Album art + tags (read async on track change; falls back to the filename until loaded).
     public static TrackMeta Meta { get; private set; } = TrackMeta.Empty;
@@ -91,14 +123,50 @@ public static class MusicPlayer
     private static void DisposePlayback()
     {
         _manualStop = true;
-        var o = _out; var r = _reader; var eq = _eq;
-        _out = null; _reader = null; _volume = null; _eq = null;
+        var o = _out; var r = _reader; var eq = _eq; var ff = _ff;
+        _out = null; _reader = null; _volume = null; _eq = null; _ff = null;
         try { if (o is not null) { o.PlaybackStopped -= OnStopped; o.Stop(); o.Dispose(); } } catch { }
+        try { ff?.Dispose(); } catch { }   // stops the decode thread + frees the ffmpeg contexts
         try { r?.Dispose(); } catch { }
         try { eq?.Dispose(); } catch { }
+        if (_tempAudio is not null) { var t = _tempAudio; _tempAudio = null; try { System.IO.File.Delete(t); } catch { } }
     }
 
     /// Open + play a source (http URL or local file) off the UI thread; ignore if superseded.
+    private static FfmpegNative? _ff;
+
+    // Build the DSP chain from a WaveStream reader and start WASAPI output.
+    private static void StartChain(WaveStream reader, int gen)
+    {
+        ISampleProvider chain = reader.ToSampleProvider();
+        _eq = new TenBandEqSampleProvider(chain);
+        for (int i = 0; i < _eqGains.Length; i++) _eq.SetGain(i, _eqEnabled ? _eqGains[i] : 0);
+        chain = _eq;
+        _norm = new LoudnessNormalizeSampleProvider(chain) { Enabled = NormalizeEnabled }; chain = _norm;
+        _tap = new TapSampleProvider(chain); chain = _tap;
+        var vol = new VolumeSampleProvider(chain) { Volume = (float)_vol };
+        var outp = new WasapiOut();
+        outp.PlaybackStopped += OnStopped;
+        outp.Init(vol);
+        outp.Play();
+        if (gen != _gen) { // superseded while opening
+            try { outp.Stop(); outp.Dispose(); reader.Dispose(); _eq?.Dispose(); } catch { }
+            return;
+        }
+        _reader = reader; _volume = vol; _out = outp;
+        _manualStop = false;
+        IsPlaying = true;
+        _posTimer.Start();
+        Raise();
+    }
+
+    // Play a YouTube stream via the in-process ffmpeg decoder (bundled shared DLLs → single process).
+    private static void PlayFfmpeg(string url, int gen, double startSeconds = 0)
+    {
+        _ff = new FfmpegNative(url, startSeconds);
+        StartChain(_ff.Reader, gen);
+    }
+
     private static void PlaySource(string source, int gen)
     {
         DisposePlayback();
@@ -106,31 +174,20 @@ public static class MusicPlayer
         Raise();
         Task.Run(() =>
         {
-            // Aeri-style: stream the plain VISIONOS URL directly through MediaFoundationReader (googlevideo
-            // serves every byte range for it, no PO token, no local file). Local files use AudioFileReader.
-            WaveStream reader = source.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                ? new MediaFoundationReader(source)
-                : new AudioFileReader(source);
-            ISampleProvider chain = reader.ToSampleProvider();
-            _eq = new TenBandEqSampleProvider(chain);
-            for (int i = 0; i < _eqGains.Length; i++) _eq.SetGain(i, _eqEnabled ? _eqGains[i] : 0);
-            chain = _eq;
-            _norm = new LoudnessNormalizeSampleProvider(chain) { Enabled = NormalizeEnabled }; chain = _norm;
-            _tap = new TapSampleProvider(chain); chain = _tap;
-            var vol = new VolumeSampleProvider(chain) { Volume = (float)_vol };
-            var outp = new WasapiOut();
-            outp.PlaybackStopped += OnStopped;
-            outp.Init(vol);
-            outp.Play();
-            if (gen != _gen) { // superseded while opening
-                try { outp.Stop(); outp.Dispose(); reader.Dispose(); _eq?.Dispose(); } catch { }
-                return;
+            WaveStream reader;
+            if (source.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                reader = null;
+                for (int attempt = 0; attempt < 4 && reader is null; attempt++)
+                {
+                    try { reader = new MediaFoundationReader(source); }
+                    catch { reader = null; if (attempt < 3) System.Threading.Thread.Sleep(400); }
+                }
+                if (reader is null) throw new InvalidOperationException("MF open failed");
             }
-            _reader = reader; _volume = vol; _out = outp;
-            _manualStop = false;
-            IsPlaying = true;
-            _posTimer.Start();
-            Raise();
+            else if (source.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase)) reader = new MediaFoundationReader(source);
+            else reader = new AudioFileReader(source);
+            StartChain(reader, gen);
         }).ContinueWith(t => { if (t.IsFaulted && gen == _gen) { IsPlaying = false; Raise(); } },
             TaskScheduler.Default);
     }
@@ -198,7 +255,10 @@ public static class MusicPlayer
 
     public static void Stop() { DisposePlayback(); IsPlaying = false; _posTimer.Stop(); Raise(); }
 
-    public static void Pause() { if (_out is { } o && IsPlaying) { o.Pause(); IsPlaying = false; _posTimer.Stop(); Raise(); } }
+    public static void Pause()
+    {
+        if (_out is { } o && IsPlaying) { o.Pause(); IsPlaying = false; _posTimer.Stop(); Raise(); }
+    }
 
     // ---- sleep timer ----
     public static void SetSleepTimer(int minutes)
@@ -234,6 +294,9 @@ public static class MusicPlayer
     // ---- spectrum (for the visualizer) ----
     /// Log-spaced magnitude bins (0..1, smoothed) from the tapped PCM, via a small radix-2 FFT.
     private static float[] _specSmooth = Array.Empty<float>();
+    private static double[] _fftRe = Array.Empty<double>();
+    private static double[] _fftIm = Array.Empty<double>();
+    private static float[] _specOut = Array.Empty<float>();
     public static float[] GetSpectrum(int bands = 24)
     {
         var snap = _tap?.Snapshot(2048);
@@ -242,7 +305,8 @@ public static class MusicPlayer
 
         int n = 1; while (n * 2 <= snap.Length) n *= 2;         // largest power of two ≤ samples
         int off = snap.Length - n;                               // most recent window
-        var re = new double[n]; var im = new double[n];
+        if (_fftRe.Length != n) { _fftRe = new double[n]; _fftIm = new double[n]; }
+        var re = _fftRe; var im = _fftIm;
         for (int i = 0; i < n; i++)
         {
             double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (n - 1)); // Hann
@@ -253,7 +317,8 @@ public static class MusicPlayer
         int sr = _tap!.WaveFormat.SampleRate;
         double nyq = sr / 2.0;
         double fLo = 40, fHi = Math.Min(15000, nyq);
-        var outp = new float[bands];
+        if (_specOut.Length != bands) _specOut = new float[bands];
+        var outp = _specOut;
         for (int b = 0; b < bands; b++)
         {
             double f0 = fLo * Math.Pow(fHi / fLo, b / (double)bands);
@@ -331,22 +396,53 @@ public static class MusicPlayer
         _metaFor = "yt:" + song.VideoId;
         var token = "yt:" + song.VideoId;
         Raise();
-        StartLyrics(song.Title, song.Artist, 0);
+        StartLyrics(song.Title, song.Artist, YtmClient.ParseDuration(song.Duration));
         try
         {
             var url = CachedUrl(song.VideoId) ?? await YtmClient.GetAudioUrlAsync(song.VideoId);
             var art = await YtmClient.GetArtAsync(song.ThumbUrl);
             if (YtIndex != i || _metaFor != token) return; // superseded by a newer pick
             Meta = new TrackMeta(song.Title, song.Artist, song.Album, 0, 0, art);
-            if (string.IsNullOrEmpty(url)) { IsPlaying = false; Raise(); return; }
-            PlaySource(url, ++_gen);
+            if (string.IsNullOrEmpty(url)) { IsPlaying = false; Fail("Không lấy được luồng nhạc cho bài này (có thể cần đăng nhập lại YouTube)."); Raise(); return; }
+            LastError = null;
+            PlayStream(url!); // in-process ffmpeg decoder (reliable; single process)
             PrefetchNext();
         }
-        catch { IsPlaying = false; Raise(); }
+        catch (Exception ex) { IsPlaying = false; Fail("Lỗi phát: " + ex.Message); Raise(); }
     }
 
     /// Replace the YouTube queue with fresh search results and start from the top.
     public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; }
+
+    // ---- real queue: append / remove / reorder the play queue ----
+    public static void Enqueue(YtmSong song) { YtResults.Add(song); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; Raise(); }
+    public static void EnqueueRange(IEnumerable<YtmSong> songs) { foreach (var s in songs) YtResults.Add(s); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; Raise(); }
+
+    public static void RemoveFromQueue(int i)
+    {
+        if (i < 0 || i >= YtResults.Count) return;
+        bool wasCurrent = i == YtIndex;
+        YtResults.RemoveAt(i);
+        if (i < YtIndex) YtIndex--;
+        else if (wasCurrent)
+        {
+            if (YtResults.Count == 0) { YtIndex = -1; Stop(); return; }
+            YtIndex = Math.Min(i, YtResults.Count - 1);
+            PlayYt(YtIndex); // removed the playing track → advance to the next in place
+            return;
+        }
+        Raise();
+    }
+
+    public static void MoveInQueue(int from, int to)
+    {
+        if (from < 0 || from >= YtResults.Count || to < 0 || to >= YtResults.Count || from == to) return;
+        var s = YtResults[from]; YtResults.RemoveAt(from); YtResults.Insert(to, s);
+        if (YtIndex == from) YtIndex = to;
+        else if (from < YtIndex && to >= YtIndex) YtIndex--;
+        else if (from > YtIndex && to <= YtIndex) YtIndex++;
+        Raise();
+    }
 
     /// Set a queue from a list of songs and immediately play one of them.
     public static void PlaySongs(List<YtmSong> songs, int index) { SetYouTubeResults(songs); if (index >= 0 && index < songs.Count) PlayYt(index); }
@@ -368,9 +464,11 @@ public static class MusicPlayer
 
     public static void Seek(double seconds)
     {
+        seconds = Math.Max(0, seconds);
+        if (_ff is { } ff) { try { ff.Seek(seconds); } catch { } Raise(); return; } // in-place, no restart
         try
         {
-            if (_reader is { } r) { r.CurrentTime = TimeSpan.FromSeconds(Math.Max(0, seconds)); Raise(); }
+            if (_reader is { } r) { r.CurrentTime = TimeSpan.FromSeconds(seconds); Raise(); }
         }
         catch { }
     }

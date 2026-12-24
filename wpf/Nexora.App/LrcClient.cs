@@ -29,7 +29,7 @@ public static class LrcClient
             if (json is not null)
             {
                 using var d = JsonDocument.Parse(json);
-                var parsed = Parse(GetStr(d.RootElement, "syncedLyrics") ?? GetStr(d.RootElement, "plainLyrics"));
+                var parsed = Resolve(d.RootElement, durationSec);
                 if (parsed is not null) return parsed;
             }
             // fallback: search by name/artist
@@ -38,10 +38,7 @@ public static class LrcClient
             {
                 using var d = JsonDocument.Parse(sj);
                 if (d.RootElement.ValueKind == JsonValueKind.Array && d.RootElement.GetArrayLength() > 0)
-                {
-                    var first = d.RootElement[0];
-                    return Parse(GetStr(first, "syncedLyrics") ?? GetStr(first, "plainLyrics"));
-                }
+                    return Resolve(d.RootElement[0], durationSec);
             }
         }
         catch (OperationCanceledException) { }
@@ -60,6 +57,36 @@ public static class LrcClient
 
     private static string? GetStr(JsonElement e, string prop)
         => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    // Prefer real synced lyrics; if the track only has plain (untimed) lyrics, synthesize
+    // evenly-spaced timestamps across the known duration so the karaoke still animates.
+    private static List<LrcLine>? Resolve(JsonElement e, double durationSec)
+    {
+        var synced = Parse(GetStr(e, "syncedLyrics"));
+        if (synced is not null) return synced;
+        return Synthesize(GetStr(e, "plainLyrics"), durationSec);
+    }
+
+    private static List<LrcLine>? Synthesize(string? plain, double durationSec)
+    {
+        if (string.IsNullOrWhiteSpace(plain)) return null;
+        var lines = new List<string>();
+        foreach (var raw in plain.Split('\n'))
+        {
+            var t = raw.Trim();
+            if (t.Length > 0) lines.Add(t);
+        }
+        if (lines.Count == 0) return null;
+        // Unknown duration → assume a typical 3-min track (still better than no karaoke).
+        double dur = durationSec > 10 ? durationSec : 180;
+        double start = Math.Min(6.0, dur * 0.04);
+        double end = dur * 0.96;
+        double step = Math.Max(0.5, (end - start) / lines.Count);
+        var list = new List<LrcLine>(lines.Count);
+        for (int i = 0; i < lines.Count; i++)
+            list.Add(new LrcLine(TimeSpan.FromSeconds(start + i * step), lines[i]));
+        return list;
+    }
 
     private static List<LrcLine>? Parse(string? lrc)
     {

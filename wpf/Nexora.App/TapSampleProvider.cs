@@ -43,15 +43,16 @@ public sealed class TapSampleProvider : ISampleProvider
         return read;
     }
 
-    /// Most recent `count` mono samples, oldest→newest.
+    private float[] _snap = Array.Empty<float>();
+    /// Most recent `count` mono samples, oldest→newest. Returns a reused buffer — consume before the next call.
     public float[] Snapshot(int count)
     {
         lock (_g)
         {
             int n = Math.Min(count, _filled);
-            var a = new float[n];
-            for (int i = 0; i < n; i++) a[i] = _ring[(_head - n + i + _ring.Length * 2) % _ring.Length];
-            return a;
+            if (_snap.Length != n) _snap = new float[n];
+            for (int i = 0; i < n; i++) _snap[i] = _ring[(_head - n + i + _ring.Length * 2) % _ring.Length];
+            return _snap;
         }
     }
 }

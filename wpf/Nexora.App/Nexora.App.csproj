@@ -12,10 +12,16 @@
     <RootNamespace>Nexora.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- Bundle all content files (incl. ffmpeg.exe) inside the single-file exe; self-extracted at runtime. -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
 
   <ItemGroup>
     <Content Include="app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Bundled FFmpeg shared libraries (in-process decoder → no child process). Embedded in the
+         single-file bundle via IncludeAllContentForSelfExtract; FfmpegNative loads them from
+         AppContext.BaseDirectory (the self-extract dir). -->
+    <Content Include="ffbin\*.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Album art + audio tags via the Windows Shell property system (MIT, OS-backed, no GPL). -->
@@ -23,6 +29,7 @@
     <PackageReference Include="Microsoft-WindowsAPICodePack-Shell" Version="1.1.5" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2592.51" />
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="FFmpeg.AutoGen" Version="9.0.1" />
   </ItemGroup>
 
   <!-- WinForms/Drawing are used only via explicit aliases; drop their SDK global usings

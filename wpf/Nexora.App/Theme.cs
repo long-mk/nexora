@@ -51,6 +51,17 @@ public static class Theme
             R["RevealColor"] = Tint(accent, 0xFF); // dark: full accent border on hover
         }
         Set(R, "AccentBrush", accent);
+        // Text/icons sitting on the accent fill: pick black or white by accent luminance,
+        // so a light accent (e.g. yellow) gets dark glyphs instead of unreadable white.
+        try
+        {
+            var ac = (Color)ColorConverter.ConvertFromString(accent);
+            double lum = 0.2126 * ac.R + 0.7152 * ac.G + 0.0722 * ac.B; // 0..255
+            var onCol = lum > 150 ? Color.FromRgb(0x14, 0x14, 0x14) : Colors.White;
+            if (R["OnAccentBrush"] is SolidColorBrush onsb && !onsb.IsFrozen) onsb.Color = onCol;
+            else R["OnAccentBrush"] = new SolidColorBrush(onCol);
+        }
+        catch { }
         // Nav-selected = accent at ~20% alpha.
         try
         {
@@ -66,9 +77,16 @@ public static class Theme
         try
         {
             var c = (Color)ColorConverter.ConvertFromString(hex);
-            // Mutate the existing brush in place so BOTH DynamicResource and code-captured
-            // (snapshot) references update live on a theme switch — not just rebuilt elements.
-            if (R[key] is SolidColorBrush sb && !sb.IsFrozen) { sb.Color = c; return; }
+            // WPF auto-freezes SolidColorBrush resources declared in a ResourceDictionary, so we
+            // can't mutate them in place. Swap the frozen brush for a live (non-frozen) instance
+            // ONCE; every later switch mutates that same instance, so BOTH DynamicResource and any
+            // code-captured snapshot update live on a theme change.
+            if (R[key] is SolidColorBrush sb)
+            {
+                if (!sb.IsFrozen) { sb.Color = c; return; }
+                R[key] = new SolidColorBrush(c);
+                return;
+            }
             R[key] = new SolidColorBrush(c);
         }
         catch { /* ignore malformed colour, keep default */ }
