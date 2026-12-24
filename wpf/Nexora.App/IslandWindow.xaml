@@ -178,8 +178,21 @@
             </Border.Effect>
 
             <Grid>
+                <!-- Layered surface: a soft lit-top + depth wash for volume without a real blur (WPF can't
+                     composite Mica). Corners are bound to Pill.CornerRadius so they always match the edge the
+                     pill is docked to (ApplyEdge sets it); otherwise the overlay's own corners clash with the
+                     border (a square/round mix). Cheap gradients only — the pill is a layered window. -->
+                <Border x:Name="Depth" IsHitTestVisible="False" CornerRadius="{Binding CornerRadius, ElementName=Pill}">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#1AFFFFFF" Offset="0"/>
+                            <GradientStop Color="#00000000" Offset="0.45"/>
+                            <GradientStop Color="#1A000000" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
                 <!-- Ambient accent wash at the base, only when expanded; breathes via code. -->
-                <Border x:Name="Ambient" Visibility="Collapsed" CornerRadius="0,0,21,21"/>
+                <Border x:Name="Ambient" Visibility="Collapsed" CornerRadius="{Binding CornerRadius, ElementName=Pill}"/>
                 <Grid x:Name="Inner" Margin="14,10">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>

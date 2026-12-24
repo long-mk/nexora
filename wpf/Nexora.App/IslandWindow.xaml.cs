@@ -373,7 +373,7 @@ public partial class IslandWindow : Window
         RenderSection();
         BodyScroll.ScrollToVerticalOffset(0);
         Animate(ExpSize.w, ExpandedLength());
-        PlayEnter();
+        PlayEnter(step > 0 ? 1 : step < 0 ? -1 : 0);
     }
 
     private void Pill_DragOver(object sender, DragEventArgs e)
@@ -477,6 +477,7 @@ public partial class IslandWindow : Window
         {
             Nav.Visibility = Visibility.Visible;
             BodyScroll.Visibility = Visibility.Visible;
+            FadeIn(Nav); FadeIn(BodyScroll);
             PeekLabel.Visibility = Visibility.Collapsed;
             UpdateHeader();
             RenderSection();
@@ -521,14 +522,24 @@ public partial class IslandWindow : Window
     }
 
     /// nusa-style enter: fade + slide the section body when the section changes.
-    private void PlayEnter()
+    /// dir > 0 slides in from the right (next), < 0 from the left (prev), 0 from the bottom (first open).
+    private void PlayEnter(int dir = 0)
     {
-        var tt = new TranslateTransform(0, 8);
+        var tt = new TranslateTransform(dir > 0 ? 14 : dir < 0 ? -14 : 0, dir == 0 ? 8 : 0);
         SectionBody.RenderTransform = tt;
         SectionBody.BeginAnimation(UIElement.OpacityProperty, null);
         SectionBody.Opacity = 0;
-        SectionBody.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        SectionBody.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        tt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    // Fade an element in (used when the header nav / body first appear on expand, so they don't pop).
+    private static void FadeIn(UIElement e, int ms = 220)
+    {
+        e.BeginAnimation(UIElement.OpacityProperty, null);
+        e.Opacity = 0;
+        e.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
     /// Expanded height = header + rendered section content (clamped to the work area).
