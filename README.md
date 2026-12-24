@@ -24,9 +24,16 @@ wpf/
     CommandPaletteWindow / ShotViewerWindow / WelcomeWindow
     ModuleManager.cs     feature-module switch (stops/starts services, refreshes UI)
     MemoryTrim.cs        returns idle memory to the OS
-    ClipboardMonitor / MusicMonitor / MusicPlayer / ProdScheduler /
-      ReminderScheduler / NotifyWatcher / ScreenToolsService / VolumeService /
-      HotkeyManager / CoreNative / Settings / Theme / Autostart
+    Music (YouTube Music client):
+      YtmClient.cs         InnerTube API (home/search/suggestions/stream/visitorData)
+      MusicPlayer.cs       NAudio/WASAPI playback + queue/EQ/normalize/visualizer/lyrics
+      FfmpegNative.cs      in-process FFmpeg decoder (FFmpeg.AutoGen + bundled LGPL DLLs)
+      TenBandEqSampleProvider / LoudnessNormalizeSampleProvider / TapSampleProvider
+      LrcClient.cs         LRCLib lyrics;  MediaSession.cs  SMTC media keys
+      YtmSession.cs / YtmLoginWindow.*   DPAPI-encrypted session + WebView2 Google sign-in
+      MusicMonitor.cs      SMTC now-playing from other apps
+    ClipboardMonitor / ProdScheduler / ReminderScheduler / NotifyWatcher /
+      ScreenToolsService / VolumeService / HotkeyManager / CoreNative / Settings / Theme / Autostart
   core/                  Rust cdylib (the native core)
     src/lib.rs           C ABI: nexora_init / nexora_call (JSON RPC) / free_string
     src/db.rs            SQLite persistence + module catalog + all ops
@@ -118,14 +125,50 @@ Default enabled: **System, Music, File Shelf** (+ infrastructure Core/Settings).
 
 | Module | Pill section | What it shows (real data) |
 |---|---|---|
-| system | System | CPU %, RAM used/total, battery, uptime |
-| music | Music | local player (folder scan, play/seek/volume/repeat/shuffle, favorites, history) + SMTC now-playing from other apps |
+| system | System | CPU %, RAM used/total, battery, uptime, disks (hardware merged here) |
+| music | Music | **YouTube Music client** — search + home feed + radio, streaming playback, queue, lyrics, EQ, visualizer (see below) |
 | clipboard | Clipboard | recent text/image history with per-item copy-back (search in Dashboard) |
 | notifications | Notifications | unread count; NEXORA events; optional experimental Windows-toast capture |
 | productivity | Productivity | open tasks; timer + pomodoro (Dashboard) |
 | screen-tools | Screen | thumbnail grid of the OS Screenshots folder; click opens the Windows viewer |
-| hardware-hud | Hardware | CPU model, cores/threads/arch, total RAM, OS, hostname |
 | file-shelf | Shelf | quick file references; open via Windows "Open with"; **remove never deletes the original** |
+
+## Music — YouTube Music client
+
+The Music page is a **native YouTube Music client** (behaviour modelled on the open-source Aeri
+project; no code copied). It talks to YouTube's public **InnerTube** API directly from C#
+(`YtmClient.cs`):
+
+- **Home feed** with mood chips + horizontally-scrollable shelves (album / playlist / artist / video
+  cards); extra feeds (new releases, charts, explore) are merged so the page is full even for
+  lighter accounts. Continuation ("Xem thêm") loads more.
+- **Search** with **autocomplete suggestions** (queries + matching songs/artists/albums).
+- **Streaming playback** resolved via the VISIONOS player client (plain AAC, no signature/PO-token),
+  with **login-gated personalisation** (liked / history) via a one-time Google sign-in.
+- **Real queue** (append / reorder / remove), repeat (off / all / one), shuffle, seek, sleep timer,
+  next-track prefetch.
+- **Lyrics / karaoke**: line-synced from LRCLib with a word-by-word fullscreen karaoke mode.
+- **10-band EQ** (RBJ biquads), **loudness normalisation**, and a **spectrum visualizer** — all on the
+  decoded PCM.
+- **System media keys** via Windows **SMTC** (`MediaSession.cs`).
+
+**Login:** a compact WebView2 window opens Google's sign-in page directly; the resulting session
+cookies are stored **DPAPI-encrypted** (per Windows user) and never leave the machine. Signing in is
+optional (guest feed works); logout clears the session.
+
+### In-process FFmpeg audio engine
+
+Decoding uses **`FfmpegNative.cs`** — **FFmpeg.AutoGen** driving the bundled **shared FFmpeg DLLs
+in-process** (single process, no `ffmpeg.exe` child). A decode thread fills a ring buffer that feeds
+the NAudio/WASAPI output chain
+(`reader → EQ → normalize → tap(visualizer) → volume → WasapiOut`), so network jitter doesn't glitch
+audio and all FFmpeg calls stay on one thread. Seeking is in-place (`av_seek_frame`). The DLLs are
+**LGPL** and loaded dynamically from `ffbin/` (see *FFmpeg audio engine* above and
+`docs/THIRD_PARTY_NOTICES.md`). If they are ever missing, the app falls back to a temp-file +
+Media Foundation decoder.
+
+> WPF's own `MediaPlayer` cannot play HTTP, and NAudio's `MediaFoundationReader` over the stream URL
+> is unreliable — hence the dedicated in-process FFmpeg decoder.
 
 ## The pill (Dynamic Island)
 
@@ -142,7 +185,9 @@ Default enabled: **System, Music, File Shelf** (+ infrastructure Core/Settings).
 - SQLite DB at **`%LOCALAPPDATA%\NexoraWpf\nexora.db`** (shared by the installed app and dev builds).
 - Installed to **`%LOCALAPPDATA%\NEXORA\nexora.exe`** with an autostart entry (HKCU Run key).
 - Settings, module states, clipboard, shelf, notifications, tasks/notes/reminders all persist locally.
-- **Nothing is uploaded**; clipboard/notification capture is local-only.
+- **No telemetry to NEXORA servers** (there are none); clipboard / notification capture is local-only.
+  The Music feature contacts **YouTube** (`music.youtube.com`, `googlevideo.com`, `ytimg.com`,
+  LRCLib) solely to stream music / fetch lyrics / sign in — its own privacy terms apply.
 
 ## Honesty guarantees
 

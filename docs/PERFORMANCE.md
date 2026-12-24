@@ -10,7 +10,12 @@ aspirational. Re-measure with `Get-Process nexora | Select WorkingSet64,PrivateM
   **~200–230 MB** at idle — this is the .NET runtime + WPF + WinForms (tray) + the WinRT media
   projection (SMTC), i.e. the stack baseline, **not a leak** (it does not grow over time).
 - Packaging barely matters for RAM: self-contained vs framework-dependent measured within ~30 MB of
-  each other (self-contained only changes disk size, ~78 MB single-file exe).
+  each other (self-contained only changes disk size). The single-file exe is **~126 MB** because it
+  embeds the shared **FFmpeg** DLLs (~116 MB) for the in-process decoder; without them it'd be ~76 MB.
+- **Audio decode cost is small**: `FfmpegNative` decodes 60 s of audio in ~30–50 ms (≈1400× realtime)
+  and adds only **~31 MB** resident while playing (measured); the ffmpeg libraries are loaded lazily
+  on first play, so idle RAM is unaffected. A decode thread + ring buffer keeps the WASAPI render
+  thread off the network so jitter doesn't glitch audio.
 - **Working set is trimmed** so the RAM Task Manager reports stays low when idle:
   `MemoryTrim` runs `SetProcessWorkingSetSize(-1)` (and, after the dashboard closes, an aggressive
   GC + thumbnail-cache clear). Observed idle working set drops from ~290 MB to **~25–45 MB**; after
