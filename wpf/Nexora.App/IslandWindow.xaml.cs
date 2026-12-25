@@ -1419,11 +1419,13 @@ public partial class IslandWindow : Window
 
     private void BuildNotifWidget()
     {
-        var items = new List<(long id, string title, string body, long created, bool read)>();
+        var items = new List<(long id, string source, string title, string body, long created, bool read)>();
         using (var doc = JsonDocument.Parse(CoreNative.Call("notifications.list")))
             foreach (var n in doc.RootElement.EnumerateArray())
             {
-                items.Add((n.GetProperty("id").GetInt64(), n.GetProperty("title").GetString() ?? "",
+                items.Add((n.GetProperty("id").GetInt64(),
+                    n.TryGetProperty("source", out var so) ? (so.GetString() ?? "") : "",
+                    n.GetProperty("title").GetString() ?? "",
                     n.TryGetProperty("body", out var b) ? (b.GetString() ?? "") : "",
                     n.GetProperty("createdAt").GetInt64(), n.GetProperty("read").GetBoolean()));
                 if (items.Count >= 30) break;
@@ -1443,14 +1445,29 @@ public partial class IslandWindow : Window
         }
         SectionBody.Children.Add(head);
 
-        foreach (var (id, title, body, created, read) in items)
+        // Gom nhóm theo app nguồn; nhóm chưa đọc / hoạt động mới nhất nổi lên đầu, trong nhóm xếp mới nhất trước.
+        var groups = items
+            .GroupBy(x => string.IsNullOrWhiteSpace(x.source) ? "Khác" : x.source)
+            .Select(g => new { Key = g.Key, Unread = g.Count(x => !x.read), Latest = g.Max(x => x.created), Rows = g.OrderByDescending(x => x.created).ToList() })
+            .OrderByDescending(g => g.Unread > 0)
+            .ThenByDescending(g => g.Latest)
+            .ToList();
+        foreach (var grp in groups)
         {
-            long cid = id; bool rd = read;
-            var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center, Fill = rd ? (Brush)Application.Current.Resources["BorderBrush"] : (Brush)Application.Current.Resources["AccentBrush"], Margin = new Thickness(2, 0, 0, 0) };
-            var x = new Button { Style = (Style)Resources["PillIconBtn"], Content = "\uE711", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Width = 26, Height = 24, Foreground = MutedB, Cursor = Cursors.Hand, ToolTip = "Ẩn" };
-            x.Click += (_, _) => { CoreNative.Call("notifications.dismiss", $"{{\"id\":{cid}}}"); RefreshNow(); };
-            Action act = () => { if (!rd) CoreNative.Call("notifications.markRead", $"{{\"id\":{cid}}}"); RefreshNow(); };
-            SectionBody.Children.Add(MakeRow(dot, title, (string.IsNullOrEmpty(body) ? "" : body + " · ") + Ago(created), x, act));
+            int gUnread = grp.Unread;
+            var gh = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 6, 0, 2) };
+            gh.Children.Add(new TextBlock { Text = "\uE7C7", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 11, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center });
+            gh.Children.Add(new TextBlock { Text = "  " + grp.Key.ToUpperInvariant() + (gUnread > 0 ? $"  ·  {gUnread} mới" : ""), FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center });
+            SectionBody.Children.Add(gh);
+            foreach (var (id, _, title, body, created, read) in grp.Rows)
+            {
+                long cid = id; bool rd = read;
+                var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center, Fill = rd ? (Brush)Application.Current.Resources["BorderBrush"] : (Brush)Application.Current.Resources["AccentBrush"], Margin = new Thickness(2, 0, 0, 0) };
+                var x = new Button { Style = (Style)Resources["PillIconBtn"], Content = "\uE711", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Width = 26, Height = 24, Foreground = MutedB, Cursor = Cursors.Hand, ToolTip = "Ẩn" };
+                x.Click += (_, _) => { CoreNative.Call("notifications.dismiss", $"{{\"id\":{cid}}}"); RefreshNow(); };
+                Action act = () => { if (!rd) CoreNative.Call("notifications.markRead", $"{{\"id\":{cid}}}"); RefreshNow(); };
+                SectionBody.Children.Add(MakeRow(dot, title, (string.IsNullOrEmpty(body) ? "" : body + " · ") + Ago(created), x, act));
+            }
         }
     }
 
@@ -1462,21 +1479,47 @@ public partial class IslandWindow : Window
             {
                 long? due = t.TryGetProperty("dueAt", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt64() : null;
                 items.Add((t.GetProperty("id").GetInt64(), t.GetProperty("title").GetString() ?? "", t.GetProperty("done").GetBoolean(), due));
-                if (items.Count >= 8) break;
             }
-        int open = items.Count(x => !x.done);
-        if (items.Count == 0) { AddLine("Chưa có việc nào", 12, true); return; }
-        SectionBody.Children.Add(new TextBlock { Text = $"{open} việc đang mở", FontSize = 12, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 2) });
+        int total = items.Count, doneCount = items.Count(x => x.done), open = total - doneCount;
+        if (total == 0) { AddLine("Chưa có việc nào", 12, true); return; }
+        long nowMs = CoreNative.NowUnixMs();
+        int overdueCount = items.Count(x => !x.done && x.due.HasValue && x.due.Value < nowMs);
+        // Sắp: việc quá hạn → việc có hạn gần → việc không hạn → việc đã xong (xuống cuối).
+        items = items
+            .OrderBy(x => x.done ? 1 : 0)
+            .ThenBy(x => (!x.done && x.due.HasValue && x.due.Value < nowMs) ? 0 : 1)
+            .ThenBy(x => x.due ?? long.MaxValue)
+            .ToList();
 
-        foreach (var (id, title, done, due) in items)
+        // Header + progress bar (done/total, real counts).
+        var head = new TextBlock { Text = $"Hoàn thành {doneCount}/{total} · còn {open} việc" + (overdueCount > 0 ? $" · {overdueCount} quá hạn" : ""), FontSize = 12, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 4) };
+        SectionBody.Children.Add(head);
+        double fracp = total > 0 ? doneCount * 100.0 / total : 0;
+        var ptrack = new Grid { Height = 6, Margin = new Thickness(0, 0, 0, 8) };
+        ptrack.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(fracp, GridUnitType.Star) });
+        ptrack.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - fracp, GridUnitType.Star) });
+        ptrack.Background = (Brush)Application.Current.Resources["TrackBrush"];
+        var pfill = new Border { CornerRadius = new CornerRadius(3), Background = (Brush)Application.Current.Resources["AccentBrush"] };
+        Grid.SetColumn(pfill, 0);
+        ptrack.Children.Add(pfill);
+        SectionBody.Children.Add(ptrack);
+
+        foreach (var (id, title, done, due) in items.Take(20))
         {
             long tid = id; bool dn = done;
+            bool overdue = !done && due.HasValue && due.Value < nowMs;
             var box = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1.5), VerticalAlignment = VerticalAlignment.Center, BorderBrush = dn ? (Brush)Application.Current.Resources["AccentBrush"] : MutedB, Background = dn ? (Brush)Application.Current.Resources["AccentBrush"] : Brushes.Transparent, Child = dn ? new TextBlock { Text = "\u2713", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["OnAccentBrush"], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } : null };
-            string sub = due.HasValue ? DateTimeOffset.FromUnixTimeMilliseconds(due.Value).LocalDateTime.ToString("'Hạn: dd/MM HH:mm'") : null;
+            string sub = due.HasValue
+                ? (overdue ? "Quá hạn · " : "Hạn: ") + DateTimeOffset.FromUnixTimeMilliseconds(due.Value).LocalDateTime.ToString("dd/MM HH:mm")
+                : null;
             Action act = () => { CoreNative.Call("tasks.toggle", $"{{\"id\":{tid}}}"); RefreshNow(); };
             var row = MakeRow(box, title, sub, null, act);
-            if (dn && row.Child is Button bb && bb.Content is Grid gg && gg.Children.Count > 1 && gg.Children[1] is StackPanel stp && stp.Children.Count > 0 && stp.Children[0] is TextBlock tb0)
-                tb0.TextDecorations = TextDecorations.Strikethrough;
+            if (row.Child is Button bb && bb.Content is Grid gg && gg.Children.Count > 1 && gg.Children[1] is StackPanel stp && stp.Children.Count > 0)
+            {
+                if (dn && stp.Children[0] is TextBlock tb0) tb0.TextDecorations = TextDecorations.Strikethrough;
+                if (overdue && stp.Children.Count > 1 && stp.Children[1] is TextBlock tbSub)
+                { tbSub.Foreground = (Brush)Application.Current.Resources["AccentBrush"]; tbSub.FontWeight = FontWeights.SemiBold; }
+            }
             SectionBody.Children.Add(row);
         }
     }
