@@ -36,9 +36,9 @@ public partial class IslandWindow : Window
     };
 
     // Sizes per orientation (logical px).
-    private (double w, double h) MiniSize => IsVertical ? (64, 100) : (112, 40);
-    private (double w, double h) PeekSize => IsVertical ? (70, 132) : (178, 56);
-    private (double w, double h) ExpSize => IsVertical ? (300, 540) : (430, 380);
+    private (double w, double h) MiniSize => IsVertical ? (64, 100) : (120, 46);
+    private (double w, double h) PeekSize => IsVertical ? (70, 132) : (188, 58);
+    private (double w, double h) ExpSize => IsVertical ? (300, 540) : (440, 400);
     private bool IsVertical => _edge is Edge.Left or Edge.Right;
 
     public IslandWindow()
@@ -270,7 +270,7 @@ public partial class IslandWindow : Window
         // width = inner margins(28) + dot(9)+gap(9) + [glyph(13)+gap(7) if np] + measured text + [badge(34)]
         double textW = 0;
         if (np) { ClockText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); textW = Math.Ceiling(ClockText.DesiredSize.Width); }
-        double target = 28 + 18 + (np ? 20 : 0) + textW + (showBadge ? 34 : 0);
+        double target = 32 + 18 + (np ? 23 : 0) + textW + (showBadge ? 36 : 0);
         target = Math.Max(MiniSize.w, Math.Min(300, target));
         if (Math.Abs(target - _npW) > 1) { _npW = target; Animate(target, MiniSize.h); }
     }
@@ -676,8 +676,64 @@ public partial class IslandWindow : Window
                 {
                     var now = DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime;
                     string[] wd = { "Chủ nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7" };
-                    AddLine($"{wd[(int)now.DayOfWeek]}, {now:dd/MM/yyyy}", 12, false);
-                    AddLine($"Tuần {System.Globalization.CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(now, System.Globalization.CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday)} · {now:HH:mm:ss}", 10.5, true);
+                    // Big clock + seconds
+                    var timeRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    timeRow.Children.Add(new TextBlock { Text = now.ToString("HH:mm"), FontSize = 34, FontWeight = FontWeights.Bold, Foreground = FgB, LineHeight = 34 });
+                    timeRow.Children.Add(new TextBlock { Text = ":" + now.ToString("ss"), FontSize = 15, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(3, 0, 0, 7) });
+                    SectionBody.Children.Add(timeRow);
+                    SectionBody.Children.Add(new TextBlock { Text = $"{wd[(int)now.DayOfWeek]} · {now:dd/MM/yyyy}", FontSize = 13, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 10) });
+                    // Day-progress bar (fraction of the day elapsed) — real data, no fake.
+                    double frac = (now.Hour * 3600 + now.Minute * 60 + now.Second) / 86400.0;
+                    var track = new Grid { Height = 6, Margin = new Thickness(0, 0, 0, 4) };
+                    track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(frac, GridUnitType.Star) });
+                    track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - frac, GridUnitType.Star) });
+                    track.Background = (Brush)Application.Current.Resources["TrackBrush"];
+                    var fill = new Border { CornerRadius = new CornerRadius(3), Background = (Brush)Application.Current.Resources["AccentBrush"] };
+                    Grid.SetColumn(fill, 0);
+                    track.Children.Add(fill);
+                    SectionBody.Children.Add(track);
+                    int leftH = 23 - now.Hour, leftM = 59 - now.Minute;
+                    SectionBody.Children.Add(new TextBlock { Text = $"Đã trôi {frac * 100:F0}% ngày · còn {leftH}h {leftM}p", FontSize = 11, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 12) });
+                    // "Hôm nay": tasks + reminders due today (ms), sorted by time.
+                    long dayStart = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeZoneInfo.Local.GetUtcOffset(now)).ToUnixTimeMilliseconds();
+                    long dayEnd = dayStart + 86400000L;
+                    var todays = new List<(long at, string kind, string text)>();
+                    using (var d1 = JsonDocument.Parse(CoreNative.Call("tasks.list")))
+                        foreach (var t in d1.RootElement.EnumerateArray())
+                        {
+                            if (t.GetProperty("done").GetBoolean()) continue;
+                            if (!t.TryGetProperty("dueAt", out var du) || du.ValueKind != JsonValueKind.Number) continue;
+                            long at = du.GetInt64();
+                            if (at >= dayStart && at < dayEnd)
+                                todays.Add((at, "Việc", t.GetProperty("title").GetString() ?? ""));
+                        }
+                    using (var d2 = JsonDocument.Parse(CoreNative.Call("reminders.list")))
+                        foreach (var r in d2.RootElement.EnumerateArray())
+                        {
+                            if (r.GetProperty("done").GetBoolean()) continue;
+                            long at = r.GetProperty("remindAt").GetInt64();
+                            if (at >= dayStart && at < dayEnd)
+                                todays.Add((at, "Nhắc", r.GetProperty("body").GetString() ?? ""));
+                        }
+                    todays.Sort((a, b) => a.at.CompareTo(b.at));
+                    var hdr = new TextBlock { Text = todays.Count > 0 ? $"HÔM NAY · {todays.Count}" : "HÔM NAY", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 4) };
+                    SectionBody.Children.Add(hdr);
+                    if (todays.Count == 0)
+                        AddLine("Trống lịch hôm nay", 12, true);
+                    else foreach (var (at, kind, text) in todays.Take(8))
+                    {
+                        var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var chip = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Center, Background = (Brush)Application.Current.Resources["NavSelBrush"] };
+                        chip.Child = new TextBlock { Text = kind, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = (Brush)Application.Current.Resources["AccentBrush"] };
+                        var body = new TextBlock { Text = text, FontSize = 13, Foreground = FgB, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(8, 0, 8, 0) };
+                        var tm = new TextBlock { Text = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime.ToString("HH:mm"), FontSize = 12, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center };
+                        Grid.SetColumn(body, 1); Grid.SetColumn(tm, 2);
+                        row.Children.Add(chip); row.Children.Add(body); row.Children.Add(tm);
+                        SectionBody.Children.Add(row);
+                    }
                     break;
                 }
             case "System":
@@ -734,7 +790,7 @@ public partial class IslandWindow : Window
                         {
                             Text = text.Length > 46 ? text[..46] + "…" : text,
                             Foreground = FgB,
-                            FontSize = 12,
+                            FontSize = 13.5,
                             VerticalAlignment = VerticalAlignment.Center,
                             TextTrimming = TextTrimming.CharacterEllipsis,
                             Margin = new Thickness(6, 0, 4, 0),
@@ -786,7 +842,7 @@ public partial class IslandWindow : Window
             case "Screen":
                 {
                     if (_measuring) { AddLine("Ảnh Screen Tools", 12, false); break; }
-                    var status = new TextBlock { Text = "Đang tải ảnh…", Foreground = MutedB, FontSize = 11, Margin = new Thickness(0, 2, 0, 2) };
+                    var status = new TextBlock { Text = "Đang tải ảnh…", Foreground = MutedB, FontSize = 12, Margin = new Thickness(0, 2, 0, 2) };
                     var wrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
                     SectionBody.Children.Add(status);
                     SectionBody.Children.Add(wrap);
@@ -823,7 +879,7 @@ public partial class IslandWindow : Window
                         {
                             Style = (Style)Resources["PillCardBtn"],
                             Content = (ok ? "\uE8A5 " : "\uE783 ") + (nm.Length > 28 ? nm[..28] + "…" : nm),
-                            FontFamily = new FontFamily("Segoe UI"),
+                            FontFamily = new FontFamily("Segoe UI Variable Text"),
                             HorizontalContentAlignment = HorizontalAlignment.Left,
                             Foreground = ok ? FgB : MutedB,
                             Cursor = ok ? Cursors.Hand : Cursors.Arrow,
@@ -893,8 +949,8 @@ public partial class IslandWindow : Window
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        top.Children.Add(new TextBlock { Text = label, Foreground = MutedB, FontSize = 11 });
-        var v = new TextBlock { Text = value, Foreground = FgB, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right };
+        top.Children.Add(new TextBlock { Text = label, Foreground = MutedB, FontSize = 12 });
+        var v = new TextBlock { Text = value, Foreground = FgB, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right };
         Grid.SetColumn(v, 1);
         top.Children.Add(v);
         sp.Children.Add(top);
@@ -995,10 +1051,10 @@ public partial class IslandWindow : Window
             artV.HorizontalAlignment = HorizontalAlignment.Center;
             artV.Margin = new Thickness(0, 2, 0, 8);
             SectionBody.Children.Add(artV);
-            SectionBody.Children.Add(new TextBlock { Text = title, Foreground = FgB, FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 180 });
+            SectionBody.Children.Add(new TextBlock { Text = title, Foreground = FgB, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 180 });
             if (!string.IsNullOrEmpty(artist))
-                SectionBody.Children.Add(new TextBlock { Text = artist, Foreground = MutedB, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center, MaxWidth = 180 });
-            SectionBody.Children.Add(new TextBlock { Text = status, Foreground = MutedB, FontSize = 10, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
+                SectionBody.Children.Add(new TextBlock { Text = artist, Foreground = MutedB, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center, MaxWidth = 180 });
+            SectionBody.Children.Add(new TextBlock { Text = status, Foreground = MutedB, FontSize = 11.5, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
             var eqWrap = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
             eqWrap.Children.Add(BuildEqualizer(playing));
             SectionBody.Children.Add(eqWrap);
@@ -1009,10 +1065,10 @@ public partial class IslandWindow : Window
             var art = BuildArt(44, 8, 20);
             art.Margin = new Thickness(0, 0, 10, 0);
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 190 };
-            info.Children.Add(new TextBlock { Text = title, Foreground = FgB, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = title, Foreground = FgB, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             if (!string.IsNullOrEmpty(artist))
-                info.Children.Add(new TextBlock { Text = artist, Foreground = MutedB, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = status, Foreground = MutedB, FontSize = 10 });
+                info.Children.Add(new TextBlock { Text = artist, Foreground = MutedB, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = status, Foreground = MutedB, FontSize = 11.5 });
             row.Children.Add(art);
             row.Children.Add(info);
             row.Children.Add(BuildEqualizer(playing));
@@ -1023,8 +1079,8 @@ public partial class IslandWindow : Window
         {
             // Seek bar: now ─ slider ─ total. Dragging pauses live updates; release seeks.
             var seek = new System.Windows.Controls.Slider { Minimum = 0, Maximum = 1, Margin = new Thickness(2, 8, 2, 2), IsMoveToPointEnabled = true };
-            var now = new TextBlock { Text = "0:00", FontSize = 10, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center, MinWidth = 30 };
-            var total = new TextBlock { Text = "--:--", FontSize = 10, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 30, TextAlignment = TextAlignment.Right };
+            var now = new TextBlock { Text = "0:00", FontSize = 11.5, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center, MinWidth = 30 };
+            var total = new TextBlock { Text = "--:--", FontSize = 11.5, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 30, TextAlignment = TextAlignment.Right };
             seek.PreviewMouseLeftButtonDown += (_, _) => _mDragging = true;
             seek.PreviewMouseLeftButtonUp += (_, _) => { if (_mDragging) { _mDragging = false; try { MusicPlayer.Seek(seek.Value); } catch { } } };
             seek.LostMouseCapture += (_, _) => { if (_mDragging) { _mDragging = false; try { MusicPlayer.Seek(seek.Value); } catch { } } };
@@ -1175,8 +1231,8 @@ public partial class IslandWindow : Window
         SectionBody.Children.Add(new TextBlock
         {
             Text = text,
-            FontSize = size,
-            Margin = new Thickness(0, 2, 0, 2),
+            FontSize = size * 1.12,
+            Margin = new Thickness(0, 2.5, 0, 2.5),
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = muted ? (Brush)Application.Current.Resources["MutedBrush"] : (Brush)Application.Current.Resources["FgBrush"],
         });
@@ -1203,8 +1259,8 @@ public partial class IslandWindow : Window
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (lead != null) { Grid.SetColumn(lead, 0); g.Children.Add(lead); }
         var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(lead != null ? 8 : 0, 0, 4, 0) };
-        sp.Children.Add(new TextBlock { Text = title, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FgB, TextTrimming = TextTrimming.CharacterEllipsis });
-        if (!string.IsNullOrEmpty(sub)) sp.Children.Add(new TextBlock { Text = sub, FontSize = 10.5, Foreground = MutedB, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+        sp.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = FgB, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (!string.IsNullOrEmpty(sub)) sp.Children.Add(new TextBlock { Text = sub, FontSize = 12, Foreground = MutedB, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
         Grid.SetColumn(sp, 1); g.Children.Add(sp);
         if (trail != null) { Grid.SetColumn(trail, 2); g.Children.Add(trail); }
         var card = new Border { Background = (Brush)Application.Current.Resources["CardBrush"], CornerRadius = new CornerRadius(8), Child = g, Margin = new Thickness(0, 2, 0, 2) };
@@ -1229,7 +1285,7 @@ public partial class IslandWindow : Window
         var head = new Grid { Margin = new Thickness(0, 0, 0, 2) };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        head.Children.Add(new TextBlock { Text = unread > 0 ? $"{unread} chưa đọc" : "Tất cả đã đọc", FontSize = 11, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center });
+        head.Children.Add(new TextBlock { Text = unread > 0 ? $"{unread} chưa đọc" : "Tất cả đã đọc", FontSize = 12, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center });
         if (unread > 0)
         {
             var all = new Button { Style = (Style)Resources["PillIconBtn"], Content = "Đọc hết", FontFamily = new FontFamily("Segoe UI"), FontSize = 11, Height = 24, Padding = new Thickness(8, 0, 8, 0), Foreground = FgB, Cursor = Cursors.Hand, ToolTip = "Đánh dấu tất cả đã đọc" };
@@ -1261,7 +1317,7 @@ public partial class IslandWindow : Window
             }
         int open = items.Count(x => !x.done);
         if (items.Count == 0) { AddLine("Chưa có việc nào", 12, true); return; }
-        SectionBody.Children.Add(new TextBlock { Text = $"{open} việc đang mở", FontSize = 11, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 2) });
+        SectionBody.Children.Add(new TextBlock { Text = $"{open} việc đang mở", FontSize = 12, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 2) });
 
         foreach (var (id, title, done, due) in items)
         {
