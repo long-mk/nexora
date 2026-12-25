@@ -947,7 +947,7 @@ public partial class IslandWindow : Window
             var rep = MusicPlayer.Repeat;
             var repeat = MB(rep == MusicPlayer.RepeatMode.One ? "\uE8ED" : "\uE8EE", 14, "Lặp lại", null);
             repeat.Foreground = rep == MusicPlayer.RepeatMode.Off ? MutedB : AccentB;
-            repeat.Click += (_, _) => { MusicPlayer.Repeat = rep switch { MusicPlayer.RepeatMode.Off => MusicPlayer.RepeatMode.All, MusicPlayer.RepeatMode.All => MusicPlayer.RepeatMode.One, _ => MusicPlayer.RepeatMode.Off }; RenderSection(); };
+            repeat.Click += (_, _) => { MusicPlayer.Repeat = MusicPlayer.Repeat switch { MusicPlayer.RepeatMode.Off => MusicPlayer.RepeatMode.All, MusicPlayer.RepeatMode.All => MusicPlayer.RepeatMode.One, _ => MusicPlayer.RepeatMode.Off }; RenderSection(); };
             ctl.Children.Add(shuffle); ctl.Children.Add(prev); ctl.Children.Add(play); ctl.Children.Add(next); ctl.Children.Add(repeat);
             SectionBody.Children.Add(ctl);
         }

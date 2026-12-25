@@ -40,6 +40,9 @@ public partial class App : Application
         Autostart.ApplyFromSettings();
         // Start only the background services whose feature-module is enabled (disabled ones idle → less RAM/CPU).
         ModuleManager.StartEnabledServices();
+        // Load the saved YouTube Music session up front so the pill reflects "logged in" immediately
+        // (previously it was only loaded when the Dashboard opened → pill wrongly showed the login button).
+        YtmClient.Session ??= YtmSession.Load();
 
         Island = new IslandWindow();
         Island.Show();
