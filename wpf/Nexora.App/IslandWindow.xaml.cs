@@ -721,7 +721,7 @@ public partial class IslandWindow : Window
                             string s = c.TryGetProperty("content", out var cc) ? (cc.GetString() ?? "") : "";
                             bool pinned = c.TryGetProperty("pinned", out var p) && p.ValueKind == JsonValueKind.True;
                             if (!string.IsNullOrEmpty(s)) clips.Add((id, s, pinned));
-                            if (clips.Count >= 6) break;
+                            if (clips.Count >= 30) break;
                         }
                     }
                     if (clips.Count == 0) { AddLine("Chưa có gì", 12, true); break; }
@@ -808,7 +808,7 @@ public partial class IslandWindow : Window
                             string pth = it.GetProperty("path").GetString() ?? "";
                             bool ok = it.GetProperty("exists").GetBoolean();
                             entries.Add((id, nm, pth, ok));
-                            if (entries.Count >= 8) break;
+                            if (entries.Count >= 30) break;
                         }
                     }
                     if (entries.Count == 0) { AddLine("Kệ trống", 12, true); break; }
@@ -1096,7 +1096,7 @@ public partial class IslandWindow : Window
     /// Aborts (without touching the tree) if a newer RenderSection has superseded this load.
     private async Task LoadShotsAsync(WrapPanel wrap, TextBlock status, int epoch)
     {
-        var shots = await Task.Run(() => ScreenToolsService.List(9));
+        var shots = await Task.Run(() => ScreenToolsService.List(16));
         if (epoch != _renderEpoch) return;
         if (shots.Count == 0) { status.Text = "Chưa có ảnh"; return; }
         status.Text = $"{shots.Count} ảnh";
@@ -1221,7 +1221,7 @@ public partial class IslandWindow : Window
                 items.Add((n.GetProperty("id").GetInt64(), n.GetProperty("title").GetString() ?? "",
                     n.TryGetProperty("body", out var b) ? (b.GetString() ?? "") : "",
                     n.GetProperty("createdAt").GetInt64(), n.GetProperty("read").GetBoolean()));
-                if (items.Count >= 8) break;
+                if (items.Count >= 30) break;
             }
         int unread = items.Count(x => !x.read);
         if (items.Count == 0) { AddLine("Không có thông báo", 12, true); return; }
