@@ -872,7 +872,7 @@ public partial class IslandWindow : Window
                 break;
             case "Shelf":
                 {
-                    var entries = new List<(long id, string name, string path, bool ok)>();
+                    var entries = new List<(long id, string name, string path, bool ok, long added, string grp)>();
                     using (var doc = JsonDocument.Parse(CoreNative.Call("shelf.list")))
                     {
                         foreach (var it in doc.RootElement.EnumerateArray())
@@ -881,30 +881,40 @@ public partial class IslandWindow : Window
                             string nm = it.GetProperty("name").GetString() ?? "";
                             string pth = it.GetProperty("path").GetString() ?? "";
                             bool ok = it.GetProperty("exists").GetBoolean();
-                            entries.Add((id, nm, pth, ok));
+                            long added = it.TryGetProperty("addedAt", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetInt64() : 0;
+                            string grp = it.TryGetProperty("grp", out var g) ? (g.GetString() ?? "") : "";
+                            entries.Add((id, nm, pth, ok, added, grp));
                             if (entries.Count >= 30) break;
                         }
                     }
                     if (entries.Count == 0) { AddLine("Kệ trống", 12, true); break; }
-                    foreach (var (id, nm, pth, ok) in entries)
+                    foreach (var (id, nm, pth, ok, added, grp) in entries)
                     {
                         string op = pth;
-                        var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                        bool isDir = ok && System.IO.Directory.Exists(pth);
+                        var card = new Border
+                        {
+                            Background = (Brush)Application.Current.Resources["CardBrush"],
+                            CornerRadius = new CornerRadius(7),
+                            Margin = new Thickness(0, 2, 0, 2),
+                        };
+                        var stack = new StackPanel();
+                        var row = new Grid();
                         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                         var nameBtn = new Button
                         {
                             Style = (Style)Resources["PillCardBtn"],
-                            Content = (ok ? "\uE8A5 " : "\uE783 ") + (nm.Length > 28 ? nm[..28] + "…" : nm),
+                            Content = (!ok ? "\uE783 " : isDir ? "\uE8B7 " : ExtGlyph(nm) + " ") + (nm.Length > 30 ? nm[..30] + "…" : nm),
                             FontFamily = new FontFamily("Segoe UI Variable Text"),
                             HorizontalContentAlignment = HorizontalAlignment.Left,
                             Foreground = ok ? FgB : MutedB,
                             Cursor = ok ? Cursors.Hand : Cursors.Arrow,
                             IsEnabled = ok,
-                            ToolTip = "Chọn ứng dụng để mở",
+                            ToolTip = isDir ? "Mở thư mục" : "Chọn ứng dụng để mở",
                         };
-                        nameBtn.Click += (_, _) => OpenWithDialog(op);
+                        if (isDir) nameBtn.Click += (_, _) => OpenShell(op); else nameBtn.Click += (_, _) => OpenWithDialog(op);
                         var quickBtn = new Button
                         {
                             Style = (Style)Resources["PillIconBtn"],
@@ -917,7 +927,7 @@ public partial class IslandWindow : Window
                             Foreground = ok ? FgB : MutedB,
                             Cursor = ok ? Cursors.Hand : Cursors.Arrow,
                             IsEnabled = ok,
-                            ToolTip = "Mở bằng app mặc định",
+                            ToolTip = isDir ? "Mở thư mục" : "Mở bằng app mặc định",
                         };
                         Grid.SetColumn(quickBtn, 1);
                         quickBtn.Click += (_, _) => OpenShell(op);
@@ -940,7 +950,26 @@ public partial class IslandWindow : Window
                         row.Children.Add(nameBtn);
                         row.Children.Add(quickBtn);
                         row.Children.Add(delBtn);
-                        SectionBody.Children.Add(row);
+                        stack.Children.Add(row);
+                        // Meta line: size · date added · group (real data via FileInfo + addedAt).
+                        var parts = new List<string>();
+                        try
+                        {
+                            if (isDir)
+                            {
+                                int n = System.IO.Directory.GetFileSystemEntries(pth).Length;
+                                parts.Add(n + (n == 1 ? " mục" : " mục"));
+                            }
+                            else if (ok) { var fi = new System.IO.FileInfo(pth); if (fi.Exists) parts.Add(HumanSize(fi.Length)); }
+                        }
+                        catch { }
+                        if (added > 0) parts.Add(DateTimeOffset.FromUnixTimeMilliseconds(added).LocalDateTime.ToString("dd/MM HH:mm"));
+                        if (!string.IsNullOrEmpty(grp)) parts.Add(grp);
+                        if (!ok) parts.Add("mất file");
+                        if (parts.Count > 0)
+                            stack.Children.Add(new TextBlock { Text = string.Join("  ·  ", parts), FontSize = 10.5, Foreground = MutedB, Margin = new Thickness(8, 0, 8, 4), TextTrimming = TextTrimming.CharacterEllipsis });
+                        card.Child = stack;
+                        SectionBody.Children.Add(card);
                     }
                     break;
                 }
@@ -1206,6 +1235,31 @@ public partial class IslandWindow : Window
         cell.MouseEnter += (_, _) => { st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.06, TimeSpan.FromMilliseconds(120))); st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.06, TimeSpan.FromMilliseconds(120))); };
         cell.MouseLeave += (_, _) => { st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120))); st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120))); };
         return cell;
+    }
+
+    /// Map a filename extension to a Segoe MDL2 glyph (folder/photo/music/video/page).
+    private static string ExtGlyph(string name)
+    {
+        string ext = System.IO.Path.GetExtension(name ?? "").TrimStart('.').ToLowerInvariant();
+        switch (ext)
+        {
+            case "png": case "jpg": case "jpeg": case "gif": case "bmp": case "webp": case "heic": case "tif": case "tiff": return "\uE91B"; // Photo
+            case "mp3": case "wav": case "flac": case "m4a": case "aac": case "ogg": case "opus": case "wma": return "\uEC4F"; // Music
+            case "mp4": case "mkv": case "avi": case "mov": case "webm": case "wmv": case "flv": return "\uE714"; // Video
+            case "zip": case "rar": case "7z": case "tar": case "gz": return "\uE8B7"; // Archive/Folder-ish
+            case "exe": case "msi": case "appx": return "\uE7FC"; // Install
+            case "": return "\uE8B7"; // no extension → folder
+            default: return "\uE8A5"; // Page/document
+        }
+    }
+
+    /// Human-readable byte size (B/KB/MB/GB).
+    private static string HumanSize(long bytes)
+    {
+        if (bytes < 1024) return bytes + " B";
+        double kb = bytes / 1024.0; if (kb < 1024) return kb.ToString("0.#") + " KB";
+        double mb = kb / 1024.0; if (mb < 1024) return mb.ToString("0.#") + " MB";
+        return (mb / 1024.0).ToString("0.##") + " GB";
     }
 
     /// Open a file with its Windows default handler (Photos, Word, …).
