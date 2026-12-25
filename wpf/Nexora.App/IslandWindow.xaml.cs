@@ -622,20 +622,11 @@ public partial class IslandWindow : Window
                     break;
                 }
             case "Notifications":
-                {
-                    int n = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32();
-                    AddLine($"{n} thông báo chưa đọc", 13, false);
-                    break;
-                }
+                BuildNotifWidget();
+                break;
             case "Productivity":
-                {
-                    int open = 0;
-                    using (var doc = JsonDocument.Parse(CoreNative.Call("tasks.list")))
-                        foreach (var t in doc.RootElement.EnumerateArray())
-                            if (!t.GetProperty("done").GetBoolean()) open++;
-                    AddLine($"{open} việc đang mở", 13, false);
-                    break;
-                }
+                BuildTasksWidget();
+                break;
             case "Clipboard":
                 {
                     var items = new List<string>();
@@ -1030,6 +1021,100 @@ public partial class IslandWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = muted ? (Brush)Application.Current.Resources["MutedBrush"] : (Brush)Application.Current.Resources["FgBrush"],
         });
+    }
+
+    // "x phút/giờ trước" from a unix-ms timestamp (for the notification list).
+    private static string Ago(long msUtc)
+    {
+        var d = DateTimeOffset.Now - DateTimeOffset.FromUnixTimeMilliseconds(msUtc).LocalDateTime;
+        if (d.TotalMinutes < 1) return "vừa xong";
+        if (d.TotalHours < 1) return $"{(int)d.TotalMinutes}p trước";
+        if (d.TotalDays < 1) return $"{(int)d.TotalHours}h trước";
+        return $"{(int)d.TotalDays} ngày trước";
+    }
+
+    private void RefreshNow() { RenderSection(); Animate(ExpSize.w, ExpandedLength()); }
+
+    // A compact card row: leading slot + a text stack + trailing slot, with an optional whole-row click.
+    private Border MakeRow(UIElement lead, string title, string sub, UIElement trail, Action onClick)
+    {
+        var g = new Grid { Margin = new Thickness(8, 5, 8, 5) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (lead != null) { Grid.SetColumn(lead, 0); g.Children.Add(lead); }
+        var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(lead != null ? 8 : 0, 0, 4, 0) };
+        sp.Children.Add(new TextBlock { Text = title, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FgB, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (!string.IsNullOrEmpty(sub)) sp.Children.Add(new TextBlock { Text = sub, FontSize = 10.5, Foreground = MutedB, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+        Grid.SetColumn(sp, 1); g.Children.Add(sp);
+        if (trail != null) { Grid.SetColumn(trail, 2); g.Children.Add(trail); }
+        var card = new Border { Background = (Brush)Application.Current.Resources["CardBrush"], CornerRadius = new CornerRadius(8), Child = g, Margin = new Thickness(0, 2, 0, 2) };
+        if (onClick != null) { card.Child = g; var btn = new Button { Style = (Style)Resources["PillCardBtn"], Content = g, Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.Hand }; card.Child = btn; btn.Click += (_, _) => onClick(); }
+        return card;
+    }
+
+    private void BuildNotifWidget()
+    {
+        var items = new List<(long id, string title, string body, long created, bool read)>();
+        using (var doc = JsonDocument.Parse(CoreNative.Call("notifications.list")))
+            foreach (var n in doc.RootElement.EnumerateArray())
+            {
+                items.Add((n.GetProperty("id").GetInt64(), n.GetProperty("title").GetString() ?? "",
+                    n.TryGetProperty("body", out var b) ? (b.GetString() ?? "") : "",
+                    n.GetProperty("createdAt").GetInt64(), n.GetProperty("read").GetBoolean()));
+                if (items.Count >= 8) break;
+            }
+        int unread = items.Count(x => !x.read);
+        if (items.Count == 0) { AddLine("Không có thông báo", 12, true); return; }
+
+        var head = new Grid { Margin = new Thickness(0, 0, 0, 2) };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.Children.Add(new TextBlock { Text = unread > 0 ? $"{unread} chưa đọc" : "Tất cả đã đọc", FontSize = 11, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center });
+        if (unread > 0)
+        {
+            var all = new Button { Style = (Style)Resources["PillIconBtn"], Content = "Đọc hết", FontFamily = new FontFamily("Segoe UI"), FontSize = 11, Height = 24, Padding = new Thickness(8, 0, 8, 0), Foreground = FgB, Cursor = Cursors.Hand, ToolTip = "Đánh dấu tất cả đã đọc" };
+            Grid.SetColumn(all, 1); all.Click += (_, _) => { CoreNative.Call("notifications.readAll", "{}"); RefreshNow(); };
+            head.Children.Add(all);
+        }
+        SectionBody.Children.Add(head);
+
+        foreach (var (id, title, body, created, read) in items)
+        {
+            long cid = id; bool rd = read;
+            var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center, Fill = rd ? (Brush)Application.Current.Resources["BorderBrush"] : (Brush)Application.Current.Resources["AccentBrush"], Margin = new Thickness(2, 0, 0, 0) };
+            var x = new Button { Style = (Style)Resources["PillIconBtn"], Content = "\uE711", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Width = 26, Height = 24, Foreground = MutedB, Cursor = Cursors.Hand, ToolTip = "Ẩn" };
+            x.Click += (_, _) => { CoreNative.Call("notifications.dismiss", $"{{\"id\":{cid}}}"); RefreshNow(); };
+            Action act = () => { if (!rd) CoreNative.Call("notifications.markRead", $"{{\"id\":{cid}}}"); RefreshNow(); };
+            SectionBody.Children.Add(MakeRow(dot, title, (string.IsNullOrEmpty(body) ? "" : body + " · ") + Ago(created), x, act));
+        }
+    }
+
+    private void BuildTasksWidget()
+    {
+        var items = new List<(long id, string title, bool done, long? due)>();
+        using (var doc = JsonDocument.Parse(CoreNative.Call("tasks.list")))
+            foreach (var t in doc.RootElement.EnumerateArray())
+            {
+                long? due = t.TryGetProperty("dueAt", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt64() : null;
+                items.Add((t.GetProperty("id").GetInt64(), t.GetProperty("title").GetString() ?? "", t.GetProperty("done").GetBoolean(), due));
+                if (items.Count >= 8) break;
+            }
+        int open = items.Count(x => !x.done);
+        if (items.Count == 0) { AddLine("Chưa có việc nào", 12, true); return; }
+        SectionBody.Children.Add(new TextBlock { Text = $"{open} việc đang mở", FontSize = 11, Foreground = MutedB, Margin = new Thickness(0, 0, 0, 2) });
+
+        foreach (var (id, title, done, due) in items)
+        {
+            long tid = id; bool dn = done;
+            var box = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1.5), VerticalAlignment = VerticalAlignment.Center, BorderBrush = dn ? (Brush)Application.Current.Resources["AccentBrush"] : MutedB, Background = dn ? (Brush)Application.Current.Resources["AccentBrush"] : Brushes.Transparent, Child = dn ? new TextBlock { Text = "\u2713", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = (Brush)Application.Current.Resources["OnAccentBrush"], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } : null };
+            string sub = due.HasValue ? DateTimeOffset.FromUnixTimeMilliseconds(due.Value).LocalDateTime.ToString("'Hạn: dd/MM HH:mm'") : null;
+            Action act = () => { CoreNative.Call("tasks.toggle", $"{{\"id\":{tid}}}"); RefreshNow(); };
+            var row = MakeRow(box, title, sub, null, act);
+            if (dn && row.Child is Button bb && bb.Content is Grid gg && gg.Children.Count > 1 && gg.Children[1] is StackPanel stp && stp.Children.Count > 0 && stp.Children[0] is TextBlock tb0)
+                tb0.TextDecorations = TextDecorations.Strikethrough;
+            SectionBody.Children.Add(row);
+        }
     }
 
     private static string FormatUptime(ulong secs)
