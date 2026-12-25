@@ -1349,7 +1349,7 @@ public partial class DashboardWindow : Window
     // ---------------- radio / library ----------------
     private async void MRadio_Click(object sender, RoutedEventArgs e)
     {
-        string seed = MusicPlayer.YtCurrent?.VideoId ?? _allShown[0]?.VideoId;
+        string seed = MusicPlayer.YtCurrent?.VideoId ?? (_allShown.Count > 0 ? _allShown[0]?.VideoId : null);
         if (string.IsNullOrEmpty(seed)) { SetStatus("Chọn/bật một bài trước để mở Radio"); return; }
         ShowPanel("library");
         SetStatus("Đang dựng Radio…");
