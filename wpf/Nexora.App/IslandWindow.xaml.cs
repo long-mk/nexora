@@ -742,9 +742,27 @@ public partial class IslandWindow : Window
                     AddGauge("CPU", m.Cpu, $"{m.Cpu:F0}%");
                     double memPct = m.MemTotal > 0 ? m.MemUsed * 100.0 / m.MemTotal : 0;
                     AddGauge("RAM", memPct, $"{m.MemUsed / 1073741824.0:F1}/{m.MemTotal / 1073741824.0:F0} GB");
-                    if (m.HasBattery == 1) AddGauge("Pin", m.BatteryPercent, $"{m.BatteryPercent}% {(m.Charging == 1 ? "⚡" : "")}");
-                    else AddLine("Pin: không có", 11, true);
-                    AddLine($"Uptime {FormatUptime(m.UptimeSecs)}", 11, true);
+                    if (m.HasBattery == 1) AddGauge("Pin", m.BatteryPercent, $"{m.BatteryPercent}% · {(m.Charging == 1 ? "đang sạc" : "pin")}");
+                    else AddLine("Pin: không có", 12, true);
+                    // Fixed drives (real data via DriveInfo, same source as the Dashboard).
+                    try
+                    {
+                        int shown = 0;
+                        foreach (var d in System.IO.DriveInfo.GetDrives())
+                        {
+                            if (shown >= 2) break;
+                            try
+                            {
+                                if (!d.IsReady || d.DriveType != System.IO.DriveType.Fixed || d.TotalSize <= 0) continue;
+                                double usedPct = (d.TotalSize - d.AvailableFreeSpace) * 100.0 / d.TotalSize;
+                                AddGauge(d.Name.TrimEnd('\\'), usedPct, $"{(d.TotalSize - d.AvailableFreeSpace) / 1073741824.0:F0}/{d.TotalSize / 1073741824.0:F0} GB");
+                                shown++;
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                    AddLine($"Uptime {FormatUptime(m.UptimeSecs)}", 12, true);
                 }
                 else AddLine("Không đọc được metrics", 12, true);
                 break;
