@@ -217,7 +217,7 @@ public partial class IslandWindow : Window
         long ms = CoreNative.NowUnixMs();
         var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
         ClockText.Text = t.ToString(IsVertical ? "HH\nmm" : "HH:mm");
-        if (_expanded && Sections[_section] == "System") RenderSection();
+        if (_expanded && (Sections[_section] == "System" || Sections[_section] == "Clock")) RenderSection();
         if (_expanded && Sections[_section] == "Music") UpdateMusicSeek();
 
         bool active = MusicPlayer.IsPlaying || ProdScheduler.TimerRunning || ProdScheduler.PomoRunning;
@@ -374,13 +374,26 @@ public partial class IslandWindow : Window
     /// • over the scrollable body → plain wheel scrolls the content (event left unhandled → ScrollViewer).
     /// • over the header/nav (not the body) → wheel switches sections.
     /// • Shift + wheel anywhere → switches sections (power shortcut).
+    /// Uses delta accumulation + a cooldown so a touchpad (many tiny delta events) switches ONE section per
+    /// gesture, not several — matching a physical wheel's one-notch-one-switch feel.
+    private double _wheelAccum;
+    private DateTime _lastWheel = DateTime.MinValue;
+    private DateTime _lastSwitch = DateTime.MinValue;
     private void Pill_PreviewWheel(object sender, MouseWheelEventArgs e)
     {
         if (!_expanded) return;
         bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
         if (!shift && BodyScroll.IsMouseOver) return; // pointer over content → let it scroll
         e.Handled = true;
-        GoSection(e.Delta < 0 ? 1 : Sections.Count - 1);
+        var now = DateTime.UtcNow;
+        if ((now - _lastWheel).TotalMilliseconds > 200) _wheelAccum = 0; // gap since last event = new gesture
+        _lastWheel = now;
+        _wheelAccum += e.Delta;
+        if (Math.Abs(_wheelAccum) < 120) return;                                  // not enough to commit a switch
+        if ((now - _lastSwitch).TotalMilliseconds < 240) { _wheelAccum = 0; return; } // cooldown between switches
+        int dir = _wheelAccum < 0 ? 1 : Sections.Count - 1;
+        _wheelAccum = 0; _lastSwitch = now;
+        GoSection(dir);
     }
 
     /// Change section by `step` (forward or wrap-around-back) and re-render. Shared by wheel + nav arrows.
@@ -615,8 +628,13 @@ public partial class IslandWindow : Window
         switch (name)
         {
             case "Clock":
-                AddLine(DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime.ToString("dd/MM/yyyy"), 12, false);
-                break;
+                {
+                    var now = DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime;
+                    string[] wd = { "Chủ nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7" };
+                    AddLine($"{wd[(int)now.DayOfWeek]}, {now:dd/MM/yyyy}", 12, false);
+                    AddLine($"Tuần {System.Globalization.CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(now, System.Globalization.CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday)} · {now:HH:mm:ss}", 10.5, true);
+                    break;
+                }
             case "System":
                 if (CoreNative.TryGetMetrics(out var m))
                 {
@@ -781,9 +799,13 @@ public partial class IslandWindow : Window
     private static Brush MutedB => (Brush)Application.Current.Resources["MutedBrush"];
     private static Brush AccentB => (Brush)Application.Current.Resources["AccentBrush"];
 
+    // Last rendered value per gauge label, so re-renders animate the fill smoothly instead of snapping.
+    private readonly Dictionary<string, double> _gaugePrev = new();
     private void AddGauge(string label, double pct, string value)
     {
         pct = Math.Clamp(pct, 0, 100);
+        double from = _gaugePrev.TryGetValue(label, out var p) ? p : 0;
+        _gaugePrev[label] = pct;
         var sp = new StackPanel { Margin = new Thickness(0, 3, 0, 3) };
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -793,15 +815,18 @@ public partial class IslandWindow : Window
         Grid.SetColumn(v, 1);
         top.Children.Add(v);
         sp.Children.Add(top);
-        sp.Children.Add(new ProgressBar
+        var bar = new ProgressBar
         {
             Style = (Style)Resources["PillProgressBar"],
-            Value = pct,
+            Value = from,
             Maximum = 100,
             Height = 6,
             Margin = new Thickness(0, 3, 0, 0),
             Foreground = AccentB,
-        });
+        };
+        bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty,
+            new DoubleAnimation(pct, TimeSpan.FromMilliseconds(500)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        sp.Children.Add(bar);
         SectionBody.Children.Add(sp);
     }
 
