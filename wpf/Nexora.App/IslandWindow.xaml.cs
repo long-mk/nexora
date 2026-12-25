@@ -236,6 +236,7 @@ public partial class IslandWindow : Window
     private int _idleTicks;
 
     private string _npShown = "";
+    private int _shotFilter;   // 0=all, 1=today, 2=last 7 days
     private double _npW;
     private int _badgeShown = -1;
     /// Collapsed pill: width auto-fits the playing track title (measured) when internal playback is
@@ -860,6 +861,31 @@ public partial class IslandWindow : Window
             case "Screen":
                 {
                     if (_measuring) { AddLine("Ảnh Screen Tools", 12, false); break; }
+                    var bar = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+                    bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var chips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    string[] labels = { "Tất cả", "Hôm nay", "7 ngày" };
+                    for (int i = 0; i < labels.Length; i++)
+                    {
+                        int fi = i;
+                        var c = MakeShotChip(labels[i], _shotFilter == fi);
+                        c.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; _shotFilter = fi; RefreshNow(); };
+                        chips.Children.Add(c);
+                    }
+                    Grid.SetColumn(chips, 0);
+                    var cap = new Button
+                    {
+                        Style = (Style)Resources["PillIconBtn"],
+                        Content = "\uE722", // Camera glyph
+                        FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                        FontSize = 15, Width = 30, Height = 26,
+                        ToolTip = "Chụp màn hình", Foreground = FgB, Cursor = Cursors.Hand,
+                    };
+                    cap.Click += (_, _) => { ScreenToolsService.CaptureToFolder(); RefreshNow(); };
+                    Grid.SetColumn(cap, 1);
+                    bar.Children.Add(chips); bar.Children.Add(cap);
+                    SectionBody.Children.Add(bar);
                     var status = new TextBlock { Text = "Đang tải ảnh…", Foreground = MutedB, FontSize = 12, Margin = new Thickness(0, 2, 0, 2) };
                     var wrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
                     SectionBody.Children.Add(status);
@@ -1199,21 +1225,48 @@ public partial class IslandWindow : Window
     /// Aborts (without touching the tree) if a newer RenderSection has superseded this load.
     private async Task LoadShotsAsync(WrapPanel wrap, TextBlock status, int epoch)
     {
-        var shots = await Task.Run(() => ScreenToolsService.List(16));
+        var all = await Task.Run(() => ScreenToolsService.List(80));
         if (epoch != _renderEpoch) return;
-        if (shots.Count == 0) { status.Text = "Chưa có ảnh"; return; }
+        long nowMs = CoreNative.NowUnixMs();
+        var local = DateTimeOffset.FromUnixTimeMilliseconds(nowMs).LocalDateTime;
+        long todayStart = new DateTimeOffset(local.Year, local.Month, local.Day, 0, 0, 0, TimeZoneInfo.Local.GetUtcOffset(local)).ToUnixTimeMilliseconds();
+        long weekStart = todayStart - 6L * 86400000L;
+        IEnumerable<ShotInfo> q = all;
+        if (_shotFilter == 1) q = all.Where(x => x.ModifiedMs >= todayStart);
+        else if (_shotFilter == 2) q = all.Where(x => x.ModifiedMs >= weekStart);
+        var shots = q.Take(16).ToList();
+        if (shots.Count == 0) { status.Text = all.Count == 0 ? "Chưa có ảnh" : "Không có ảnh trong bộ lọc"; return; }
         status.Text = $"{shots.Count} ảnh";
         foreach (var s in shots)
         {
             var img = await Task.Run(() => ScreenToolsService.Thumb(s.Path, 240));
             if (epoch != _renderEpoch) return; // section changed → stop
             if (img is null) continue;
-            wrap.Children.Add(BuildShotCell(img, s.Path, s.Name));
+            wrap.Children.Add(BuildShotCell(img, s.Path, s.Name, s.ModifiedMs));
         }
         if (wrap.Children.Count == 0 && epoch == _renderEpoch) status.Text = "Không đọc được ảnh";
     }
 
-    private Border BuildShotCell(ImageSource src, string path, string name)
+    private Border MakeShotChip(string label, bool active)
+    {
+        return new Border
+        {
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(0, 0, 6, 0),
+            Cursor = Cursors.Hand,
+            Background = active ? (Brush)Application.Current.Resources["AccentBrush"] : (Brush)Application.Current.Resources["NavSelBrush"],
+            Child = new TextBlock
+            {
+                Text = label,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = active ? (Brush)Application.Current.Resources["OnAccentBrush"] : FgB,
+            },
+        };
+    }
+
+    private Border BuildShotCell(ImageSource src, string path, string name, long modifiedMs)
     {
         var pic = new Image { Source = src, Width = 118, Height = 86, Stretch = Stretch.UniformToFill };
         var cell = new Border
@@ -1226,8 +1279,24 @@ public partial class IslandWindow : Window
             Clip = new RectangleGeometry(new Rect(0, 0, 118, 86), 7, 7),
             Cursor = Cursors.Hand,
             ToolTip = name,
-            Child = pic,
         };
+        var grid = new Grid();
+        grid.Children.Add(pic);
+        if (modifiedMs > 0)
+        {
+            string dt = DateTimeOffset.FromUnixTimeMilliseconds(modifiedMs).LocalDateTime.ToString("dd/MM HH:mm");
+            var badge = new Border
+            {
+                VerticalAlignment = VerticalAlignment.Bottom,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)),
+                Padding = new Thickness(5, 1, 6, 2),
+                CornerRadius = new CornerRadius(0, 6, 0, 0),
+                Child = new TextBlock { Text = dt, FontSize = 9.5, Foreground = Brushes.White },
+            };
+            grid.Children.Add(badge);
+        }
+        cell.Child = grid;
         cell.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; OpenShell(path); };
         var st = new ScaleTransform(1, 1);
         cell.RenderTransform = st;
