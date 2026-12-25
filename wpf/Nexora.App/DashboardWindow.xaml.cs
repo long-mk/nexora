@@ -47,6 +47,12 @@ public partial class DashboardWindow : Window
             if (NowPlaying.Visibility == Visibility.Visible) UpdateNowPlaying();
             if (KaraokeView.Visibility == Visibility.Visible) BuildKaraoke();
         }); // live light/dark switch from anywhere
+        // Login/logout from EITHER window (pill or dashboard) refreshes this one at once: identity UI + home feed.
+        YtmClient.SessionChanged += () => Dispatcher.Invoke(() =>
+        {
+            UpdateLoginBtn();
+            if (_page == "music") { _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); }
+        });
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

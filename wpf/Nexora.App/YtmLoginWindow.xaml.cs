@@ -68,9 +68,10 @@ public partial class YtmLoginWindow : Window
             foreach (var c in cookies) { if (sb.Length > 0) sb.Append("; "); sb.Append(c.Name).Append('=').Append(c.Value); }
             var sess = new YtmSession { Cookie = sb.ToString(), AuthUser = 0, PageId = null };
             if (!sess.HasAuth) { _saving = false; Status.Text = "Không tìm thấy cookie đăng nhập."; return; }
+            // Fetch the real Google name + avatar via the account API BEFORE publishing the session,
+            // so SessionChanged fires with the identity already populated (pill + dashboard refresh at once).
+            try { var (nm, av) = await YtmClient.GetAccountAsync(sess); if (!string.IsNullOrEmpty(av)) sess.Avatar = av; if (!string.IsNullOrEmpty(nm)) sess.Name = nm; } catch { }
             YtmClient.Session = sess;
-            // Fetch the real Google name + avatar via the account API (stable; the page DOM isn't loaded yet here).
-            try { var (nm, av) = await YtmClient.GetAccountAsync(); if (!string.IsNullOrEmpty(av)) sess.Avatar = av; if (!string.IsNullOrEmpty(nm)) sess.Name = nm; } catch { }
             sess.Save();
             DialogResult = true;
             Close();

@@ -55,7 +55,15 @@ public static class YtmClient
     }
 
     /// Signed-in session for personal endpoints (liked/history/library); null when signed out.
-    public static YtmSession? Session;
+    /// Setting it raises <see cref="SessionChanged"/> so the pill and dashboard refresh their login UI at once.
+    private static YtmSession? _session;
+    public static YtmSession? Session
+    {
+        get => _session;
+        set { if (!ReferenceEquals(_session, value)) { _session = value; SessionChanged?.Invoke(); } }
+    }
+    /// Raised on the mutating thread whenever the sign-in session changes (login / logout).
+    public static event Action? SessionChanged;
 
     public static async Task<List<YtmSong>> SearchAsync(string query, CancellationToken ct = default)
     {
@@ -127,9 +135,11 @@ public static class YtmClient
     }
 
     // Signed-in Google account name + avatar, via YouTube's account_menu (stable, unlike scraping the page DOM).
-    public static async Task<(string Name, string Avatar)> GetAccountAsync(CancellationToken ct = default)
+    public static async Task<(string Name, string Avatar)> GetAccountAsync(YtmSession? s = null, CancellationToken ct = default)
     {
-        if (Session is not { HasAuth: true }) return ("", "");
+        s ??= Session;
+        if (s is not { HasAuth: true }) return ("", "");
+        var sess = s;
         var ctx = new Dictionary<string, object>
         {
             ["context"] = new Dictionary<string, object>
@@ -146,9 +156,9 @@ public static class YtmClient
         req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
         req.Headers.TryAddWithoutValidation("Origin", "https://www.youtube.com");
         req.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
-        req.Headers.TryAddWithoutValidation("Cookie", Session.Cookie);
-        req.Headers.TryAddWithoutValidation("Authorization", Session.Authorization("https://www.youtube.com"));
-        req.Headers.TryAddWithoutValidation("X-Goog-AuthUser", Session.AuthUser.ToString());
+        req.Headers.TryAddWithoutValidation("Cookie", sess.Cookie);
+        req.Headers.TryAddWithoutValidation("Authorization", sess.Authorization("https://www.youtube.com"));
+        req.Headers.TryAddWithoutValidation("X-Goog-AuthUser", sess.AuthUser.ToString());
         try
         {
             using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);

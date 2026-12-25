@@ -126,6 +126,7 @@ public partial class IslandWindow : Window
         RebuildSections();          // sections from enabled modules (before restoring the saved one)
         ModuleManager.Changed += RefreshModules; // live-refresh when a module is toggled in the Dashboard
         Theme.Changed += () => Dispatcher.BeginInvoke(RenderSection); // re-render pill content on light/dark switch
+        YtmClient.SessionChanged += () => Dispatcher.BeginInvoke(() => { if (_expanded && Sections[_section] == "Music") { RenderSection(); Animate(ExpSize.w, ExpandedLength()); } }); // login/logout refreshes the pill Music section at once
         try { MediaSession.Init(new System.Windows.Interop.WindowInteropHelper(this).Handle); } catch { } // OS media keys + lock-screen transport
         LoadEdge();
         LoadSection();
@@ -217,6 +218,7 @@ public partial class IslandWindow : Window
         var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
         ClockText.Text = t.ToString(IsVertical ? "HH\nmm" : "HH:mm");
         if (_expanded && Sections[_section] == "System") RenderSection();
+        if (_expanded && Sections[_section] == "Music") UpdateMusicSeek();
 
         bool active = MusicPlayer.IsPlaying || ProdScheduler.TimerRunning || ProdScheduler.PomoRunning;
         if (!active)
@@ -253,6 +255,23 @@ public partial class IslandWindow : Window
     }
 
     private bool _dragging;
+
+    // Music seek bar live refs (set when the Music section is rendered; null otherwise).
+    private System.Windows.Controls.Slider? _mSeek;
+    private TextBlock? _mNow, _mTotal;
+    private bool _mDragging;
+    private static string FmtTs(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+
+    // Update the seek slider + time labels from MusicPlayer without a full re-render.
+    private void UpdateMusicSeek()
+    {
+        if (_mSeek is null) return;
+        var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
+        _mSeek.Maximum = Math.Max(1, dur.TotalSeconds);
+        if (!_mDragging) _mSeek.Value = Math.Min(pos.TotalSeconds, _mSeek.Maximum);
+        if (_mNow is not null) _mNow.Text = FmtTs(pos);
+        if (_mTotal is not null) _mTotal.Text = dur.TotalSeconds > 0 ? FmtTs(dur) : "--:--";
+    }
     private bool _dragMoved;
     private System.Drawing.Point _dragStartCursor;
     private double _startLeft, _startTop;
@@ -590,6 +609,7 @@ public partial class IslandWindow : Window
     private void RenderSection()
     {
         _renderEpoch++;
+        _mSeek = null; _mNow = null; _mTotal = null; _mDragging = false;
         SectionBody.Children.Clear();
         string name = Sections[_section];
         switch (name)
@@ -893,21 +913,47 @@ public partial class IslandWindow : Window
 
         if (internalSrc)
         {
-            var btn = new Button
+            // Seek bar: now ─ slider ─ total. Dragging pauses live updates; release seeks.
+            var seek = new System.Windows.Controls.Slider { Minimum = 0, Maximum = 1, Margin = new Thickness(2, 8, 2, 2), IsMoveToPointEnabled = true };
+            var now = new TextBlock { Text = "0:00", FontSize = 10, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center, MinWidth = 30 };
+            var total = new TextBlock { Text = "--:--", FontSize = 10, Foreground = MutedB, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 30, TextAlignment = TextAlignment.Right };
+            seek.PreviewMouseLeftButtonDown += (_, _) => _mDragging = true;
+            seek.PreviewMouseLeftButtonUp += (_, _) => { if (_mDragging) { _mDragging = false; try { MusicPlayer.Seek(seek.Value); } catch { } } };
+            seek.LostMouseCapture += (_, _) => { if (_mDragging) { _mDragging = false; try { MusicPlayer.Seek(seek.Value); } catch { } } };
+            var seekRow = new Grid();
+            seekRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            seekRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            seekRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(now, 0); Grid.SetColumn(seek, 1); Grid.SetColumn(total, 2);
+            seekRow.Children.Add(now); seekRow.Children.Add(seek); seekRow.Children.Add(total);
+            SectionBody.Children.Add(seekRow);
+            _mSeek = seek; _mNow = now; _mTotal = total; UpdateMusicSeek();
+
+            // Transport: shuffle · prev · play/pause · next · repeat.
+            var ctl = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
+            Button MB(string glyph, double fs, string tip, RoutedEventHandler act) => new Button
             {
-                Style = (Style)Resources["PillIconBtn"],
-                Content = playing ? "\uE769" : "\uE768",
-                FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                Width = 34, Height = 34, Margin = new Thickness(0, 8, 0, 0),
-                HorizontalAlignment = IsVertical ? HorizontalAlignment.Center : HorizontalAlignment.Left,
-                Foreground = FgB, Cursor = Cursors.Hand,
+                Style = (Style)Resources["PillIconBtn"], Content = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = fs, Width = fs > 16 ? 40 : 32, Height = fs > 16 ? 40 : 32, Margin = new Thickness(4, 0, 4, 0),
+                Cursor = Cursors.Hand, ToolTip = tip, Foreground = FgB,
             };
-            btn.Click += (_, _) => { MusicPlayer.Toggle(); RenderSection(); Animate(ExpSize.w, ExpandedLength()); };
-            SectionBody.Children.Add(btn);
+            var shuffle = MB("\uE8B1", 14, "Phát ngẫu nhiên", null);
+            shuffle.Foreground = MusicPlayer.Shuffle ? AccentB : MutedB;
+            shuffle.Click += (_, _) => { MusicPlayer.Shuffle = !MusicPlayer.Shuffle; RenderSection(); };
+            var prev = MB("\uE892", 15, "Bài trước", null); prev.Click += (_, _) => { MusicPlayer.Prev(); };
+            var play = MB(playing ? "\uE769" : "\uE768", 18, playing ? "Tạm dừng" : "Phát", null);
+            play.Click += (_, _) => { MusicPlayer.Toggle(); RenderSection(); Animate(ExpSize.w, ExpandedLength()); };
+            var next = MB("\uE893", 15, "Bài kế", null); next.Click += (_, _) => { MusicPlayer.Next(); };
+            var rep = MusicPlayer.Repeat;
+            var repeat = MB(rep == MusicPlayer.RepeatMode.One ? "\uE8ED" : "\uE8EE", 14, "Lặp lại", null);
+            repeat.Foreground = rep == MusicPlayer.RepeatMode.Off ? MutedB : AccentB;
+            repeat.Click += (_, _) => { MusicPlayer.Repeat = rep switch { MusicPlayer.RepeatMode.Off => MusicPlayer.RepeatMode.All, MusicPlayer.RepeatMode.All => MusicPlayer.RepeatMode.One, _ => MusicPlayer.RepeatMode.Off }; RenderSection(); };
+            ctl.Children.Add(shuffle); ctl.Children.Add(prev); ctl.Children.Add(play); ctl.Children.Add(next); ctl.Children.Add(repeat);
+            SectionBody.Children.Add(ctl);
         }
         else
         {
-            AddLine("Nguồn ngoài", 10, true);
+            AddLine("Nguồn ngoài · điều khiển ở app gốc", 10, true);
         }
     }
 
