@@ -10,6 +10,8 @@
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         WindowStartupLocation="Manual"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
         FontFamily="Segoe UI Variable Text, Segoe UI">
 
     <Window.Resources>
@@ -183,7 +185,7 @@
                      composite Mica). Corners are bound to Pill.CornerRadius so they always match the edge the
                      pill is docked to (ApplyEdge sets it); otherwise the overlay's own corners clash with the
                      border (a square/round mix). Cheap gradients only — the pill is a layered window. -->
-                <Border x:Name="Depth" IsHitTestVisible="False" CornerRadius="{Binding CornerRadius, ElementName=Pill}">
+                <Border x:Name="Depth" IsHitTestVisible="False" CacheMode="BitmapCache" CornerRadius="{Binding CornerRadius, ElementName=Pill}">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                             <GradientStop Color="#1AFFFFFF" Offset="0"/>

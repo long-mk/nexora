@@ -235,6 +235,11 @@ public partial class IslandWindow : Window
 
     private int _idleTicks;
 
+    // Equalizer bars currently animating (Forever). Tracked so we can stop their clocks when the pill
+    // collapses — otherwise the software-rendered layered window keeps repainting every frame for a
+    // section the user can't even see.
+    private readonly List<System.Windows.Shapes.Rectangle> _eqBars = new();
+
     private string _npShown = "";
     private int _shotFilter;   // 0=all, 1=today, 2=last 7 days
     private double _npW;
@@ -277,22 +282,39 @@ public partial class IslandWindow : Window
     }
 
     private bool _dotActive;
-    /// Active status dot gently pulses; idle dot is a steady dim. Only re-animates on state change.
+    private bool _dotPulsing;
+    /// Active status dot gently pulses, but ONLY while the pill is expanded (user is looking at it).
+    /// When collapsed the dot is steady (accent if active, dim if idle) so the always-visible pill
+    /// doesn't force a software repaint every frame. Only re-animates on real state change.
     private void SetDotActive(bool active)
     {
-        if (active == _dotActive) return;
         _dotActive = active;
-        if (active)
+        bool shouldPulse = active && _expanded;
+        if (shouldPulse)
         {
-            var pulse = new DoubleAnimation(0.55, 1.0, TimeSpan.FromSeconds(1.1))
-            { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
-            Dot.BeginAnimation(UIElement.OpacityProperty, pulse);
+            if (!_dotPulsing)
+            {
+                _dotPulsing = true;
+                var pulse = new DoubleAnimation(0.55, 1.0, TimeSpan.FromSeconds(1.1))
+                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+                Dot.BeginAnimation(UIElement.OpacityProperty, pulse);
+            }
         }
         else
         {
-            Dot.BeginAnimation(UIElement.OpacityProperty, null);
-            Dot.Opacity = 0.32;
+            if (_dotPulsing) { Dot.BeginAnimation(UIElement.OpacityProperty, null); _dotPulsing = false; }
+            Dot.Opacity = active ? 1.0 : 0.32;
         }
+    }
+
+    /// Stops every perpetual animation the pill runs, so a collapsed/idle pill is a fully static surface
+    /// (WPF won't repaint it at all until something actually changes). Called on collapse.
+    private void StopIdleAnimations()
+    {
+        Ambient.BeginAnimation(UIElement.OpacityProperty, null);
+        if (_dotPulsing) { Dot.BeginAnimation(UIElement.OpacityProperty, null); _dotPulsing = false; }
+        Dot.Opacity = _dotActive ? 1.0 : 0.32;
+        foreach (var b in _eqBars) { try { b.BeginAnimation(FrameworkElement.HeightProperty, null); } catch { } }
     }
 
     private bool _dragging;
@@ -559,6 +581,7 @@ public partial class IslandWindow : Window
             RenderSection();
             Animate(ExpSize.w, ExpandedLength());
             ShowAmbient(true);
+            SetDotActive(_dotActive);
             PlayEnter();
         }
         else
@@ -572,6 +595,7 @@ public partial class IslandWindow : Window
             PeekLabel.Text = _peek && !IsVertical && CoreNative.AbiVersion() > 0 ? "NEXORA" : "";
             UpdateHeader();
             ShowAmbient(false);
+            StopIdleAnimations();
             int unread = 0; try { unread = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32(); } catch { }
             ApplyClosedVisual(DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime, unread);
         }
@@ -580,7 +604,15 @@ public partial class IslandWindow : Window
     private bool _ambientStarted;
     private void ShowAmbient(bool on)
     {
-        if (!on) { Ambient.Visibility = Visibility.Collapsed; return; }
+        if (!on)
+        {
+            // Clear the Forever clock (Visibility.Collapsed alone would keep it running + repainting).
+            Ambient.BeginAnimation(UIElement.OpacityProperty, null);
+            Ambient.Opacity = 0.75;
+            Ambient.Visibility = Visibility.Collapsed;
+            _ambientStarted = false;
+            return;
+        }
         if (Application.Current.Resources["AccentBrush"] is SolidColorBrush ab)
         {
             var a = ab.Color;
@@ -590,13 +622,9 @@ public partial class IslandWindow : Window
             Ambient.Background = g;
         }
         Ambient.Visibility = Visibility.Visible;
-        if (!_ambientStarted)
-        {
-            _ambientStarted = true;
-            var breathe = new DoubleAnimation(0.55, 1.0, TimeSpan.FromSeconds(3.6))
-            { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
-            Ambient.BeginAnimation(UIElement.OpacityProperty, breathe);
-        }
+        var breathe = new DoubleAnimation(0.55, 1.0, TimeSpan.FromSeconds(3.6))
+        { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+        Ambient.BeginAnimation(UIElement.OpacityProperty, breathe);
     }
 
     /// nusa-style enter: fade + slide the section body when the section changes.
@@ -669,6 +697,7 @@ public partial class IslandWindow : Window
     {
         _renderEpoch++;
         _mSeek = null; _mNow = null; _mTotal = null; _mDragging = false;
+        _eqBars.Clear();
         SectionBody.Children.Clear();
         string name = Sections[_section];
         switch (name)
@@ -1072,6 +1101,7 @@ public partial class IslandWindow : Window
                 bar.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(4, hs[i], TimeSpan.FromSeconds(ds[i]))
                 { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } });
             sp.Children.Add(bar);
+            if (playing) _eqBars.Add(bar);
         }
         return sp;
     }
