@@ -787,7 +787,7 @@ public partial class IslandWindow : Window
                 break;
             case "Clipboard":
                 {
-                    var clips = new List<(long id, string text, bool pinned)>();
+                    var clips = new List<(long id, string text, bool pinned, string kind, long created)>();
                     using (var doc = JsonDocument.Parse(CoreNative.Call("clipboard.list")))
                     {
                         foreach (var c in doc.RootElement.EnumerateArray())
@@ -795,12 +795,14 @@ public partial class IslandWindow : Window
                             long id = c.TryGetProperty("id", out var i) ? i.GetInt64() : 0;
                             string s = c.TryGetProperty("content", out var cc) ? (cc.GetString() ?? "") : "";
                             bool pinned = c.TryGetProperty("pinned", out var p) && p.ValueKind == JsonValueKind.True;
-                            if (!string.IsNullOrEmpty(s)) clips.Add((id, s, pinned));
+                            string kind = c.TryGetProperty("kind", out var k) ? (k.GetString() ?? "text") : "text";
+                            long created = c.TryGetProperty("createdAt", out var cr) && cr.ValueKind == JsonValueKind.Number ? cr.GetInt64() : 0;
+                            if (!string.IsNullOrEmpty(s)) clips.Add((id, s, pinned, kind, created));
                             if (clips.Count >= 30) break;
                         }
                     }
                     if (clips.Count == 0) { AddLine("Chưa có gì", 12, true); break; }
-                    foreach (var (id, text, pinned) in clips)
+                    foreach (var (id, text, pinned, kind, created) in clips)
                     {
                         var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
                         for (int col = 0; col < 4; col++)
@@ -847,13 +849,19 @@ public partial class IslandWindow : Window
                         Grid.SetColumn(del, 3);
                         long did = id;
                         del.Click += (_, _) => { CoreNative.Call("clipboard.delete", JsonSerializer.Serialize(new { id = did })); RefreshNow(); };
+                        row.Children.Add(txt); row.Children.Add(pin); row.Children.Add(cp); row.Children.Add(del);
+                        var cstack = new StackPanel();
+                        cstack.Children.Add(row);
+                        var cmeta = new List<string> { kind == "image" ? "Ảnh" : kind == "text" ? "Văn bản" : kind };
+                        if (created > 0) cmeta.Add(Ago(created));
+                        cmeta.Add(text.Length + " ký tự");
+                        cstack.Children.Add(new TextBlock { Text = string.Join("  ·  ", cmeta), FontSize = 10.5, Foreground = MutedB, Margin = new Thickness(8, 0, 8, 4), TextTrimming = TextTrimming.CharacterEllipsis });
                         var card = new Border
                         {
                             Background = (Brush)Application.Current.Resources["CardBrush"],
                             CornerRadius = new CornerRadius(6),
-                            Child = row,
+                            Child = cstack,
                         };
-                        row.Children.Add(txt); row.Children.Add(pin); row.Children.Add(cp); row.Children.Add(del);
                         SectionBody.Children.Add(card);
                     }
                     break;
