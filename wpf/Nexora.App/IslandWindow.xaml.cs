@@ -667,54 +667,73 @@ public partial class IslandWindow : Window
                 break;
             case "Clipboard":
                 {
-                    var items = new List<string>();
+                    var clips = new List<(long id, string text, bool pinned)>();
                     using (var doc = JsonDocument.Parse(CoreNative.Call("clipboard.list")))
                     {
                         foreach (var c in doc.RootElement.EnumerateArray())
                         {
-                            string s = c.GetProperty("content").GetString() ?? "";
-                            if (!string.IsNullOrEmpty(s)) items.Add(s);
-                            if (items.Count >= 6) break;
+                            long id = c.TryGetProperty("id", out var i) ? i.GetInt64() : 0;
+                            string s = c.TryGetProperty("content", out var cc) ? (cc.GetString() ?? "") : "";
+                            bool pinned = c.TryGetProperty("pinned", out var p) && p.ValueKind == JsonValueKind.True;
+                            if (!string.IsNullOrEmpty(s)) clips.Add((id, s, pinned));
+                            if (clips.Count >= 6) break;
                         }
                     }
-                    if (items.Count == 0) { AddLine("Chưa có gì", 12, true); break; }
-                    foreach (var s in items)
+                    if (clips.Count == 0) { AddLine("Chưa có gì", 12, true); break; }
+                    foreach (var (id, text, pinned) in clips)
                     {
-                        string text = s;
                         var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
-                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        for (int col = 0; col < 4; col++)
+                            row.ColumnDefinitions.Add(new ColumnDefinition { Width = col == 0 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
                         var txt = new TextBlock
                         {
-                            Text = text.Length > 60 ? text[..60] + "…" : text,
+                            Text = text.Length > 46 ? text[..46] + "…" : text,
                             Foreground = FgB,
                             FontSize = 12,
                             VerticalAlignment = VerticalAlignment.Center,
                             TextTrimming = TextTrimming.CharacterEllipsis,
-                            Margin = new Thickness(6, 0, 6, 0),
+                            Margin = new Thickness(6, 0, 4, 0),
                         };
+                        var pin = new Button
+                        {
+                            Style = (Style)Resources["PillIconBtn"],
+                            Content = pinned ? "\uE840" : "\uE718", // Pinned / Pin
+                            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                            FontSize = 13, Width = 26, Height = 26,
+                            ToolTip = pinned ? "Bỏ ghim" : "Ghim lên đầu",
+                            Foreground = pinned ? (Brush)Application.Current.Resources["AccentBrush"] : FgB,
+                            Cursor = Cursors.Hand,
+                        };
+                        Grid.SetColumn(pin, 1);
+                        long cid = id;
+                        pin.Click += (_, _) => { CoreNative.Call("clipboard.pin", JsonSerializer.Serialize(new { id = cid })); RefreshNow(); };
                         var cp = new Button
                         {
                             Style = (Style)Resources["PillIconBtn"],
-                            Content = "\uE8C8", // Copy glyph
-                            FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                            FontSize = 14,
-                            Width = 30,
-                            Height = 26,
-                            ToolTip = "Copy lại",
-                            Foreground = FgB,
-                            Cursor = Cursors.Hand,
+                            Content = "\uE8C8", FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                            FontSize = 14, Width = 26, Height = 26, ToolTip = "Copy lại",
+                            Foreground = FgB, Cursor = Cursors.Hand,
                         };
-                        Grid.SetColumn(cp, 1);
-                        cp.Click += (_, _) => CopyClip(text, cp);
+                        Grid.SetColumn(cp, 2);
+                        string ctext = text;
+                        cp.Click += (_, _) => CopyClip(ctext, cp);
+                        var del = new Button
+                        {
+                            Style = (Style)Resources["PillIconBtn"],
+                            Content = "\uE74D", FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                            FontSize = 13, Width = 26, Height = 26, ToolTip = "Xóa khỏi lịch sử",
+                            Foreground = FgB, Cursor = Cursors.Hand,
+                        };
+                        Grid.SetColumn(del, 3);
+                        long did = id;
+                        del.Click += (_, _) => { CoreNative.Call("clipboard.delete", JsonSerializer.Serialize(new { id = did })); RefreshNow(); };
                         var card = new Border
                         {
                             Background = (Brush)Application.Current.Resources["CardBrush"],
                             CornerRadius = new CornerRadius(6),
                             Child = row,
                         };
-                        row.Children.Add(txt);
-                        row.Children.Add(cp);
+                        row.Children.Add(txt); row.Children.Add(pin); row.Children.Add(cp); row.Children.Add(del);
                         SectionBody.Children.Add(card);
                     }
                     break;
@@ -734,24 +753,26 @@ public partial class IslandWindow : Window
                 break;
             case "Shelf":
                 {
-                    var entries = new List<(string name, string path, bool ok)>();
+                    var entries = new List<(long id, string name, string path, bool ok)>();
                     using (var doc = JsonDocument.Parse(CoreNative.Call("shelf.list")))
                     {
                         foreach (var it in doc.RootElement.EnumerateArray())
                         {
+                            long id = it.TryGetProperty("id", out var i) ? i.GetInt64() : 0;
                             string nm = it.GetProperty("name").GetString() ?? "";
                             string pth = it.GetProperty("path").GetString() ?? "";
                             bool ok = it.GetProperty("exists").GetBoolean();
-                            entries.Add((nm, pth, ok));
+                            entries.Add((id, nm, pth, ok));
                             if (entries.Count >= 8) break;
                         }
                     }
                     if (entries.Count == 0) { AddLine("Kệ trống", 12, true); break; }
-                    foreach (var (nm, pth, ok) in entries)
+                    foreach (var (id, nm, pth, ok) in entries)
                     {
                         string op = pth;
                         var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
                         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                         var nameBtn = new Button
                         {
@@ -781,8 +802,25 @@ public partial class IslandWindow : Window
                         };
                         Grid.SetColumn(quickBtn, 1);
                         quickBtn.Click += (_, _) => OpenShell(op);
+                        var delBtn = new Button
+                        {
+                            Style = (Style)Resources["PillIconBtn"],
+                            Content = "\uE74D", // Delete glyph
+                            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                            FontSize = 13,
+                            Width = 28,
+                            Height = 26,
+                            Margin = new Thickness(4, 0, 0, 0),
+                            Foreground = MutedB,
+                            Cursor = Cursors.Hand,
+                            ToolTip = "Xóa khỏi kệ (không xóa file gốc)",
+                        };
+                        Grid.SetColumn(delBtn, 2);
+                        long sid = id;
+                        delBtn.Click += (_, _) => { CoreNative.Call("shelf.delete", JsonSerializer.Serialize(new { id = sid })); RefreshNow(); };
                         row.Children.Add(nameBtn);
                         row.Children.Add(quickBtn);
+                        row.Children.Add(delBtn);
                         SectionBody.Children.Add(row);
                     }
                     break;
@@ -1043,6 +1081,11 @@ public partial class IslandWindow : Window
             Child = pic,
         };
         cell.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; OpenShell(path); };
+        var st = new ScaleTransform(1, 1);
+        cell.RenderTransform = st;
+        cell.RenderTransformOrigin = new Point(0.5, 0.5);
+        cell.MouseEnter += (_, _) => { st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.06, TimeSpan.FromMilliseconds(120))); st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.06, TimeSpan.FromMilliseconds(120))); };
+        cell.MouseLeave += (_, _) => { st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120))); st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120))); };
         return cell;
     }
 
