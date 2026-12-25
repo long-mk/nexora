@@ -216,17 +216,17 @@ public partial class IslandWindow : Window
     {
         long ms = CoreNative.NowUnixMs();
         var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
-        ClockText.Text = t.ToString(IsVertical ? "HH\nmm" : "HH:mm");
         if (_expanded && (Sections[_section] == "System" || Sections[_section] == "Clock")) RenderSection();
         if (_expanded && Sections[_section] == "Music") UpdateMusicSeek();
 
-        bool active = MusicPlayer.IsPlaying || ProdScheduler.TimerRunning || ProdScheduler.PomoRunning;
-        if (!active)
-        {
-            try { active = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32() > 0; }
-            catch { }
-        }
+        int unread = 0;
+        try { unread = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32(); }
+        catch { }
+
+        bool active = MusicPlayer.IsPlaying || ProdScheduler.TimerRunning || ProdScheduler.PomoRunning || unread > 0;
         SetDotActive(active);
+
+        if (!_expanded) ApplyClosedVisual(t, unread);
 
         // When idle (collapsed), periodically return the resident set to the OS so the pill's reported
         // memory stays low. Cheap (no GC); runs ~every 40s.
@@ -234,6 +234,46 @@ public partial class IslandWindow : Window
     }
 
     private int _idleTicks;
+
+    private string _npShown = "";
+    private double _npW;
+    private int _badgeShown = -1;
+    /// Collapsed pill: width auto-fits the playing track title (measured) when internal playback is
+    /// active, otherwise the clock. Also a small unread badge. Only re-animates width on real changes.
+    private void ApplyClosedVisual(DateTime t, int unread)
+    {
+        bool np = !IsVertical && Settings.Bool("pill_nowplaying", true)
+                  && MusicPlayer.IsPlaying && !string.IsNullOrEmpty(MusicPlayer.Title);
+        if (np)
+        {
+            string title = MusicPlayer.Title;
+            if (title.Length > 40) title = title[..40] + "…";
+            if (title != _npShown) { _npShown = title; NpGlyph.Visibility = Visibility.Visible; ClockText.Text = title; }
+        }
+        else
+        {
+            ClockText.Text = t.ToString(IsVertical ? "HH\nmm" : "HH:mm");
+            if (_npShown.Length > 0) { _npShown = ""; NpGlyph.Visibility = Visibility.Collapsed; }
+        }
+        bool showBadge = !IsVertical && unread > 0 && ModuleManager.IsEnabled("notifications");
+        if (showBadge)
+        {
+            int v = unread > 99 ? 99 : unread;
+            if (v != _badgeShown) { _badgeShown = v; UnreadBadgeText.Text = unread > 99 ? "99+" : v.ToString(); }
+            UnreadBadge.Visibility = Visibility.Visible;
+        }
+        else if (_badgeShown != -1 || UnreadBadge.Visibility == Visibility.Visible)
+        {
+            _badgeShown = -1; UnreadBadge.Visibility = Visibility.Collapsed;
+        }
+        if (IsVertical) return;
+        // width = inner margins(28) + dot(9)+gap(9) + [glyph(13)+gap(7) if np] + measured text + [badge(34)]
+        double textW = 0;
+        if (np) { ClockText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); textW = Math.Ceiling(ClockText.DesiredSize.Width); }
+        double target = 28 + 18 + (np ? 20 : 0) + textW + (showBadge ? 34 : 0);
+        target = Math.Max(MiniSize.w, Math.Min(300, target));
+        if (Math.Abs(target - _npW) > 1) { _npW = target; Animate(target, MiniSize.h); }
+    }
 
     private bool _dotActive;
     /// Active status dot gently pulses; idle dot is a steady dim. Only re-animates on state change.
@@ -511,6 +551,9 @@ public partial class IslandWindow : Window
             BodyScroll.Visibility = Visibility.Visible;
             FadeIn(Nav); FadeIn(BodyScroll);
             PeekLabel.Visibility = Visibility.Collapsed;
+            UnreadBadge.Visibility = Visibility.Collapsed; _badgeShown = -1;
+            NpGlyph.Visibility = Visibility.Collapsed; _npShown = ""; _npW = 0;
+            ClockText.Text = DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime.ToString(IsVertical ? "HH\nmm" : "HH:mm");
             UpdateHeader();
             RenderSection();
             Animate(ExpSize.w, ExpandedLength());
@@ -528,6 +571,8 @@ public partial class IslandWindow : Window
             PeekLabel.Text = _peek && !IsVertical && CoreNative.AbiVersion() > 0 ? "NEXORA" : "";
             UpdateHeader();
             ShowAmbient(false);
+            int unread = 0; try { unread = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32(); } catch { }
+            ApplyClosedVisual(DateTimeOffset.FromUnixTimeMilliseconds(CoreNative.NowUnixMs()).LocalDateTime, unread);
         }
     }
 

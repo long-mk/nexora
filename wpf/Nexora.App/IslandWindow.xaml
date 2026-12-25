@@ -203,11 +203,18 @@
                 <Grid Grid.Row="0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse x:Name="Dot" Width="9" Height="9" VerticalAlignment="Center" Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0"/>
+                        <TextBlock x:Name="NpGlyph" Text="&#xEC4F;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AccentBrush}" Margin="0,0,7,0" Visibility="Collapsed"/>
                         <TextBlock x:Name="ClockText" Foreground="{DynamicResource FgBrush}" FontSize="14" FontWeight="SemiBold"
-                                   VerticalAlignment="Center" Text="--:--"/>
+                                   VerticalAlignment="Center" Text="--:--" TextTrimming="CharacterEllipsis" MaxWidth="224"/>
                         <TextBlock x:Name="PeekLabel" Foreground="{DynamicResource MutedBrush}" FontSize="11" VerticalAlignment="Center"
                                    Margin="10,0,0,0" Visibility="Collapsed"/>
                     </StackPanel>
+                    <Border x:Name="UnreadBadge" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"
+                            Background="{DynamicResource AccentBrush}" CornerRadius="8" Padding="6,1" MinWidth="17">
+                        <TextBlock x:Name="UnreadBadgeText" FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource OnAccentBrush}"/>
+                    </Border>
                     <Grid x:Name="Nav" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"
                           ToolTip="Lăn chuột trên tiêu đề để đổi ngăn">
                         <Grid.ColumnDefinitions>
