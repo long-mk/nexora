@@ -9,7 +9,8 @@
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
-        WindowStartupLocation="Manual">
+        WindowStartupLocation="Manual"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
 
     <Window.Resources>
         <!-- Modern, thin pill scrollbar: no arrow buttons, rounded translucent thumb that turns accent on hover. -->
@@ -53,9 +54,9 @@
         </Style>
         <!-- Compact nav arrow button: fixed square hit area, centered glyph, subtle hover → accent. -->
         <Style x:Key="PillNavBtn" TargetType="Button">
-            <Setter Property="Width" Value="22"/>
-            <Setter Property="Height" Value="22"/>
-            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Width" Value="24"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="FontSize" Value="18"/>
             <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -162,7 +163,7 @@
     <Grid Background="{x:Null}">
         <Border x:Name="Pill"
                 HorizontalAlignment="Center" VerticalAlignment="Top"
-                Width="160" Height="42"
+                Width="160" Height="46"
                 CornerRadius="0,0,21,21"
                 Background="{DynamicResource PillBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
@@ -193,7 +194,7 @@
                 </Border>
                 <!-- Ambient accent wash at the base, only when expanded; breathes via code. -->
                 <Border x:Name="Ambient" Visibility="Collapsed" CornerRadius="{Binding CornerRadius, ElementName=Pill}"/>
-                <Grid x:Name="Inner" Margin="14,10">
+                <Grid x:Name="Inner" Margin="16,11">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -203,32 +204,32 @@
                 <Grid Grid.Row="0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse x:Name="Dot" Width="9" Height="9" VerticalAlignment="Center" Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0"/>
-                        <TextBlock x:Name="NpGlyph" Text="&#xEC4F;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource AccentBrush}" Margin="0,0,7,0" Visibility="Collapsed"/>
-                        <TextBlock x:Name="ClockText" Foreground="{DynamicResource FgBrush}" FontSize="14" FontWeight="SemiBold"
-                                   VerticalAlignment="Center" Text="--:--" TextTrimming="CharacterEllipsis" MaxWidth="224"/>
-                        <TextBlock x:Name="PeekLabel" Foreground="{DynamicResource MutedBrush}" FontSize="11" VerticalAlignment="Center"
+                        <TextBlock x:Name="NpGlyph" Text="&#xEC4F;" FontFamily="Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AccentBrush}" Margin="0,0,8,0" Visibility="Collapsed"/>
+                        <TextBlock x:Name="ClockText" Foreground="{DynamicResource FgBrush}" FontSize="16" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Text="--:--" TextTrimming="CharacterEllipsis" MaxWidth="240"/>
+                        <TextBlock x:Name="PeekLabel" Foreground="{DynamicResource MutedBrush}" FontSize="12" VerticalAlignment="Center"
                                    Margin="10,0,0,0" Visibility="Collapsed"/>
                     </StackPanel>
                     <Border x:Name="UnreadBadge" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"
-                            Background="{DynamicResource AccentBrush}" CornerRadius="8" Padding="6,1" MinWidth="17">
-                        <TextBlock x:Name="UnreadBadgeText" FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center"
+                            Background="{DynamicResource AccentBrush}" CornerRadius="9" Padding="7,2" MinWidth="19">
+                        <TextBlock x:Name="UnreadBadgeText" FontSize="11" FontWeight="Bold" HorizontalAlignment="Center"
                                    Foreground="{DynamicResource OnAccentBrush}"/>
                     </Border>
                     <Grid x:Name="Nav" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"
                           ToolTip="Lăn chuột trên tiêu đề để đổi ngăn">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="132"/>
+                            <ColumnDefinition Width="150"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Button x:Name="ArrowL" Grid.Column="0" Content="&#8249;" Style="{StaticResource PillNavBtn}" Click="ArrowL_Click"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" ClipToBounds="True">
-                            <Border Background="{DynamicResource NavSelBrush}" CornerRadius="7" Padding="6,3" Margin="0,0,6,0" VerticalAlignment="Center">
-                                <TextBlock x:Name="SectionGlyph" Text="&#xE823;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+                            <Border Background="{DynamicResource NavSelBrush}" CornerRadius="8" Padding="7,4" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="SectionGlyph" Text="&#xE823;" FontFamily="Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
                             </Border>
-                            <TextBlock x:Name="SectionName" Text="Clock" Foreground="{DynamicResource FgBrush}" FontSize="12" FontWeight="SemiBold"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="96"/>
+                            <TextBlock x:Name="SectionName" Text="Clock" Foreground="{DynamicResource FgBrush}" FontSize="14" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="108"/>
                         </StackPanel>
                         <Button x:Name="ArrowR" Grid.Column="2" Content="&#8250;" Style="{StaticResource PillNavBtn}" Click="ArrowR_Click"/>
                     </Grid>
