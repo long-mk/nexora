@@ -1273,6 +1273,7 @@ public static class YtmClient
         if (!sess.HasAuth) return null;
         var m = Regex.Match(header, @"(?:^|;\s*)VISITOR_INFO1_LIVE=([^;]+)");
         if (m.Success) sess.VisitorData = m.Groups[1].Value;
+        AppLog.Log($"login(cookie-paste): SAPISID ok, VISITOR_INFO1_LIVE={(m.Success ? "found len=" + m.Groups[1].Value.Length : "MISSING")}");
         return sess;
     }
 

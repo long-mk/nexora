@@ -67,36 +67,67 @@ public partial class YtmLoginWindow : Window
         if (_saving) return; _saving = true;
         try
         {
-            cookies ??= await Web.CoreWebView2.CookieManager.GetCookiesAsync("https://music.youtube.com");
+            // Merge cookies from music.youtube.com AND www.youtube.com (dedup by name, music wins) — the auth
+            // cookies and VISITOR_INFO1_LIVE live on .youtube.com; some only surface on the www scope.
+            var merged = new System.Collections.Generic.Dictionary<string, string>();
+            void Add(System.Collections.Generic.IReadOnlyList<Microsoft.Web.WebView2.Core.CoreWebView2Cookie>? cs)
+            {
+                if (cs is null) return;
+                foreach (var c in cs) if (!string.IsNullOrWhiteSpace(c.Value) && !merged.ContainsKey(c.Name)) merged[c.Name] = c.Value;
+            }
+            Add(cookies ?? await Web.CoreWebView2.CookieManager.GetCookiesAsync("https://music.youtube.com"));
+            try { Add(await Web.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com")); } catch { }
+
             var sb = new StringBuilder();
-            foreach (var c in cookies) { if (sb.Length > 0) sb.Append("; "); sb.Append(c.Name).Append('=').Append(c.Value); }
+            foreach (var kv in merged) { if (sb.Length > 0) sb.Append("; "); sb.Append(kv.Key).Append('=').Append(kv.Value); }
             var sess = new YtmSession { Cookie = sb.ToString(), AuthUser = 0, PageId = null };
             if (!sess.HasAuth) { _saving = false; Status.Text = "Không tìm thấy cookie đăng nhập."; return; }
-            // Capture the browser's visitorData from the VISITOR_INFO1_LIVE cookie — always present once on
-            // music.youtube.com, far more reliable than scraping ytcfg before it finishes initializing.
-            var vd = cookies.FirstOrDefault(c => c.Name == "VISITOR_INFO1_LIVE")?.Value;
-            if (!string.IsNullOrEmpty(vd)) sess.VisitorData = vd;
+
+            // Poll for the browser's visitorData (VISITOR_INFO1_LIVE cookie, else ytcfg) — it's set a moment
+            // after landing, so retry briefly before closing; without it the app falls back to its own bucket.
+            sess.VisitorData = await CaptureVisitorAsync(merged);
+            AppLog.Log($"login(webview): visitorData len={sess.VisitorData.Length}; cookieNames=[{string.Join(",", merged.Keys)}]");
+            if (string.IsNullOrEmpty(sess.VisitorData)) AppLog.Log("login(webview): VISITOR_INFO1_LIVE absent + ytcfg empty");
+
             // Fetch the real Google name + avatar BEFORE publishing so SessionChanged carries identity at once.
             try { var (nm, av) = await YtmClient.GetAccountAsync(sess); if (!string.IsNullOrEmpty(av)) sess.Avatar = av; if (!string.IsNullOrEmpty(nm)) sess.Name = nm; } catch { }
-            // Fallback to a ytcfg scrape only if the cookie carried no visitorData.
-            if (string.IsNullOrEmpty(sess.VisitorData))
-            {
-                try
-                {
-                    string raw = await Web.CoreWebView2.ExecuteScriptAsync(
-                        "(function(){try{if(window.ytcfg&&ytcfg.get){var d=ytcfg.get('VISITOR_DATA');if(d)return d;}" +
-                        "if(window.INNERTUBE_CONTEXT&&window.INNERTUBE_CONTEXT.client)return window.INNERTUBE_CONTEXT.client.visitorData||'';}catch(e){}return '';})()");
-                    string v = (raw ?? "").Trim().Trim('"');
-                    if (!string.IsNullOrEmpty(v) && v != "null") sess.VisitorData = v;
-                }
-                catch { }
-            }
             YtmClient.Session = sess;
             sess.Save();
             DialogResult = true;
             Close();
         }
         catch (Exception ex) { _saving = false; Status.Text = "Lỗi lưu: " + ex.Message; }
+    }
+
+    // The browser's API visitorData is the LONG ytcfg VISITOR_DATA (what it puts in context.client.visitorData),
+    // not the short 11-char VISITOR_INFO1_LIVE cookie. Try ytcfg first; fall back to the cookie. Retry a few times.
+    private async System.Threading.Tasks.Task<string> CaptureVisitorAsync(System.Collections.Generic.Dictionary<string, string> cookies)
+    {
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            // 1) ytcfg VISITOR_DATA (long form) — matches what the web sends in the InnerTube context.
+            try
+            {
+                string raw = await Web.CoreWebView2.ExecuteScriptAsync(
+                    "(function(){try{if(window.ytcfg&&ytcfg.get){var d=ytcfg.get('VISITOR_DATA');if(d)return d;}" +
+                    "if(window.INNERTUBE_CONTEXT&&window.INNERTUBE_CONTEXT.client)return window.INNERTUBE_CONTEXT.client.visitorData||'';}catch(e){}return '';})()");
+                string v = (raw ?? "").Trim().Trim('"');
+                if (!string.IsNullOrEmpty(v) && v != "null" && v.Length > 20) return v; // long form
+            }
+            catch { }
+            // 2) cookie (short form) as fallback.
+            if (cookies.TryGetValue("VISITOR_INFO1_LIVE", out var cv) && !string.IsNullOrEmpty(cv)) return cv;
+            try
+            {
+                var cs = await Web.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com");
+                var v = cs.FirstOrDefault(c => c.Name == "VISITOR_INFO1_LIVE")?.Value;
+                if (!string.IsNullOrEmpty(v)) return v;
+            }
+            catch { }
+            await System.Threading.Tasks.Task.Delay(600);
+        }
+        // last resort: short cookie if we never got the long form
+        return cookies.TryGetValue("VISITOR_INFO1_LIVE", out var last) ? last : "";
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) { DialogResult = false; Close(); }
