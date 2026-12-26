@@ -80,6 +80,27 @@ jobs:
           make install
           ls -la "$RUNNER_TEMP/ffout/bin"
 
+      # Copy the mingw-w64 runtime dependencies (libgcc_s_seh, libwinpthread, zlib, liblzma, ...) that
+      # the shared ffmpeg DLLs import. Without them LoadLibrary fails with ERROR_MOD_NOT_FOUND (126) and
+      # FFmpeg.AutoGen stubs every symbol → playback throws "Specified method is not supported".
+      - name: Copy mingw runtime dependencies next to FFmpeg DLLs
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ffout/bin"
+          ldd avcodec-*.dll avformat-*.dll avutil-*.dll swresample-*.dll 2>/dev/null \
+            | grep -oiE '/mingw64/bin/[^ ]+\.dll' | sort -u | while read -r dep; do
+              cp -n "$dep" . 2>/dev/null || true
+            done
+          echo "=== ffout/bin after dep copy ==="; ls -la
+          echo "=== unresolved deps (must be empty) ==="
+          for dll in avcodec-*.dll avformat-*.dll avutil-*.dll swresample-*.dll; do
+            ldd "$dll" | grep -i 'not found' || true
+          done
+          echo "=== non-mingw64 deps (should be only system DLLs) ==="
+          ldd avcodec-*.dll avformat-*.dll avutil-*.dll swresample-*.dll 2>/dev/null \
+            | grep -oiE '/[^ ]+\.dll' | grep -viE '/mingw64/bin/|/usr/bin/' | sort -u || true
+
       - name: Copy minimal FFmpeg DLLs to ffbin
         shell: pwsh
         run: |
@@ -87,10 +108,41 @@ jobs:
           $bin = Join-Path $env:RUNNER_TEMP 'ffout/bin'
           $dst = 'wpf/Nexora.App/ffbin'
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          foreach ($p in @('avcodec-*.dll','avformat-*.dll','avutil-*.dll','swresample-*.dll')) {
-            Copy-Item -Path (Join-Path $bin $p) -Destination $dst -Force
+          Get-ChildItem -Path $bin -Filter '*.dll' | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $dst -Force
           }
-          Get-ChildItem $dst | ForEach-Object { Write-Host ("ffbin: " + $_.Name + " " + [math]::Round($_.Length/1MB,1) + "MB") }
+          Get-ChildItem $dst | ForEach-Object { Write-Host ("ffbin: " + $_.Name + " " + [math]::Round($_.Length/1KB) + "KB") }
+
+      # Self-verify: LoadLibraryEx every ffmpeg DLL from ffbin the way FfmpegNative does; fail the
+      # build if avformat can't load so we never ship a bundle that can't play.
+      - name: Verify ffmpeg DLLs load from ffbin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -TypeDefinition @"
+          using System;using System.IO;using System.Runtime.InteropServices;
+          public class FFChk {
+            [DllImport("kernel32",SetLastError=true)] static extern IntPtr LoadLibraryEx(string p,IntPtr h,uint f);
+            [DllImport("kernel32",SetLastError=true)] static extern uint SetDllDirectory(string p);
+            public static string Run(string dir){
+              SetDllDirectory(dir);
+              foreach(var f in Directory.GetFiles(dir,"*.dll")){
+                var n=Path.GetFileName(f);
+                if(n.StartsWith("avcodec")||n.StartsWith("avformat")||n.StartsWith("avutil")||n.StartsWith("swresample")) continue;
+                LoadLibraryEx(f,IntPtr.Zero,0x8);
+              }
+              var sb=new System.Text.StringBuilder();
+              foreach(var n in new[]{"avutil-61.dll","swresample-7.dll","avcodec-63.dll","avformat-63.dll"}){
+                var h=LoadLibraryEx(Path.Combine(dir,n),IntPtr.Zero,0x8);
+                sb.Append(n+"="+(h==IntPtr.Zero?("FAIL("+Marshal.GetLastWin32Error()+")"):"OK")+" ");
+              }
+              return sb.ToString();
+            }
+          }
+          "@
+          $res = [FFChk]::Run((Resolve-Path 'wpf/Nexora.App/ffbin').Path)
+          Write-Host "LOADRESULT: $res"
+          if ($res -match 'FAIL') { throw "ffmpeg DLLs failed to load from ffbin: $res" }
 
       - name: Publish self-contained app
         run: >

@@ -1,6 +1,5 @@
-using System;
+﻿using System;
 using System.IO;
-using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
 using FFmpeg.AutoGen;
@@ -9,12 +8,9 @@ using NAudio.Wave;
 namespace Nexora.App;
 
 /// In-process FFmpeg decoder (FFmpeg.AutoGen + bundled shared DLLs) → PCM s16le/44100/stereo feeding the
-/// NAudio chain. Runs as ONE process (no ffmpeg.exe helper).
-///
-/// The stream is downloaded fully via .NET HttpClient (TLS handled by .NET), then fed to ffmpeg through a
-/// custom AVIO context over that in-memory byte[]. So ffmpeg only demuxes/decodes — it needs NO http/https/tls
-/// protocol, which lets the shipped ffmpeg be a tiny minimal build (mov/aac/mp3 only) → ~100MB less RAM.
-/// A dedicated decode thread fills a ring buffer so the WASAPI render thread never blocks on decode.
+/// NAudio chain. Runs as ONE process (no ffmpeg.exe helper). A dedicated decode thread fills a ring buffer,
+/// so the WASAPI render thread never blocks on network/decode → no underrun glitches on jitter; and all
+/// ffmpeg calls happen on that single thread → thread-safe.
 public sealed unsafe class FfmpegNative : Stream
 {
     private AVFormatContext* _fmt;
@@ -23,15 +19,15 @@ public sealed unsafe class FfmpegNative : Stream
     private AVPacket* _pkt;
     private AVFrame* _frame;
     private int _audioIdx = -1;
-    private string? _tempFile;
 
     private const int Rate = 44100, Chan = 2, Bits = 16;
     private const string ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
     private static readonly long BytesPerSec = (long)Rate * Chan * (Bits / 8);
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(120) };
 
+    // decode-thread-owned scratch (single frame PCM); no cross-thread sharing
     private readonly byte[] _outBuf = new byte[16384 * Chan * 2];
 
+    // ring buffer (producer=decode thread, consumer=audio thread)
     private readonly object _rbLock = new();
     private readonly byte[] _rb = new byte[2 * 1024 * 1024]; // ~11.6 s
     private int _rbHead, _rbTail, _rbLen;
@@ -80,33 +76,58 @@ public sealed unsafe class FfmpegNative : Stream
 
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool SetDllDirectory(string? lpPathName);
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryEx(string lpFileName, IntPtr hFile, uint dwFlags);
+    private const uint LOAD_WITH_ALTERED_SEARCH_PATH = 0x00000008;
     private static bool _dllDirSet;
     private static void EnsureDllSearchPath()
     {
         if (_dllDirSet) return;
         try { SetDllDirectory(BinDir); } catch { }
+        // The minimal CI ffmpeg build links the mingw-w64 runtime dynamically (libgcc_s_seh,
+        // libwinpthread, zlib, ...). Those deps are shipped in ffbin; pre-load them by full path
+        // (LOAD_WITH_ALTERED_SEARCH_PATH) so the ffmpeg DLLs find them already resident by base name.
+        // Without this, LoadLibrary(avformat) fails with ERROR_MOD_NOT_FOUND and FFmpeg.AutoGen turns
+        // every symbol into a stub that throws "Specified method is not supported".
+        try
+        {
+            foreach (var f in Directory.GetFiles(BinDir, "*.dll"))
+            {
+                var name = Path.GetFileName(f);
+                if (name.StartsWith("avcodec", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("avformat", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("avutil", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("avdevice", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("avfilter", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("swresample", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("swscale", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                LoadLibraryEx(f, IntPtr.Zero, LOAD_WITH_ALTERED_SEARCH_PATH);
+            }
+        }
+        catch { }
         _dllDirSet = true;
     }
 
-    public FfmpegNative(string url, double startSeconds = 0)
+    public FfmpegNative(string urlOrPath, double startSeconds = 0)
     {
         EnsureDllSearchPath();
         ffmpeg.RootPath = BinDir;
-        ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR);
-
-        // Download the whole stream via .NET HttpClient (TLS handled by .NET), write to a temp file, and open
-        // ffmpeg from the FILE path. So ffmpeg only needs the `file` protocol + mov/aac/mp3 — NO http/https/tls
-        // → the shipped ffmpeg can be a tiny minimal build (~100MB less RAM).
-        _tempFile = Path.Combine(Path.GetTempPath(), "nexora_" + Guid.NewGuid().ToString("N") + ".m4a");
-        var bytes = DownloadBytes(url) ?? throw new InvalidOperationException("stream download failed");
-        try { File.WriteAllBytes(_tempFile, bytes); }
-        catch { TryDeleteTemp(); throw new InvalidOperationException("temp write failed"); }
+        try { ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR); } catch { /* minimal build may not export av_log_set_level */ }
 
         AVFormatContext* fmt = null;
+        // Hard I/O timeout + auto-reconnect so a stalled network read returns an error (→ EOF → advance/retry)
+        // instead of blocking the decode thread forever and freezing playback. Critical for flaky links / other machines.
         AVDictionary* opts = null;
-        int rc = ffmpeg.avformat_open_input(&fmt, _tempFile, null, &opts);
+        ffmpeg.av_dict_set(&opts, "timeout", "12000000", 0);        // socket I/O timeout 12s (µs)
+        ffmpeg.av_dict_set(&opts, "rw_timeout", "12000000", 0);     // read/write timeout (generic)
+        ffmpeg.av_dict_set(&opts, "reconnect", "1", 0);
+        ffmpeg.av_dict_set(&opts, "reconnect_streamed", "1", 0);
+        ffmpeg.av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+        ffmpeg.av_dict_set(&opts, "user_agent", ChromeUA, 0);
+        int rc = ffmpeg.avformat_open_input(&fmt, urlOrPath, null, &opts);
         ffmpeg.av_dict_free(&opts);
-        if (rc < 0) { TryDeleteTemp(); throw new InvalidOperationException("avformat_open_input failed: " + rc); }
+        if (rc < 0) throw new InvalidOperationException("avformat_open_input failed: " + rc);
         _fmt = fmt;
         try
         {
@@ -136,27 +157,12 @@ public sealed unsafe class FfmpegNative : Stream
             _frame = ffmpeg.av_frame_alloc();
 
             _start = startSeconds;
-            if (startSeconds > 0.05) DoSeek(startSeconds);
+            if (startSeconds > 0.05) DoSeek(startSeconds); // before thread starts → safe on this thread
 
             _thread = new Thread(DecodeLoop) { IsBackground = true, Name = "nexora-ffmpeg-decode", Priority = ThreadPriority.AboveNormal };
             _thread.Start();
         }
         catch { FreeNative(); throw; }
-    }
-
-    private static byte[]? DownloadBytes(string url)
-    {
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.TryAddWithoutValidation("User-Agent", ChromeUA);
-            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, null);
-            using var resp = Http.SendAsync(req).GetAwaiter().GetResult();
-            if (!resp.IsSuccessStatusCode) return null;
-            var b = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-            return b.Length > 1024 ? b : null;
-        }
-        catch { return null; }
     }
 
     // ---- decode producer thread ----
@@ -168,7 +174,7 @@ public sealed unsafe class FfmpegNative : Stream
             {
                 if (_seekReq) { _seekReq = false; DoSeek(_seekVal); }
                 int got = DecodeOneFrame();
-                if (got == 0) continue;
+                if (got == 0) continue; // no output this packet yet
                 if (got < 0) { lock (_rbLock) { _rbEof = true; Monitor.PulseAll(_rbLock); } break; }
                 WriteRing(_outBuf, got);
                 if (_stop) break;
@@ -177,12 +183,13 @@ public sealed unsafe class FfmpegNative : Stream
         catch { lock (_rbLock) { _rbEof = true; Monitor.PulseAll(_rbLock); } }
     }
 
+    // returns: bytes written to _outBuf (>0), 0 (need more input), -1 (EOF)
     private int DecodeOneFrame()
     {
         while (!_stop)
         {
             int r = ffmpeg.av_read_frame(_fmt, _pkt);
-            if (r < 0) break;
+            if (r < 0) break; // input EOF → drain
             if (_pkt->stream_index == _audioIdx && ffmpeg.avcodec_send_packet(_ctx, _pkt) >= 0)
             {
                 if (ffmpeg.avcodec_receive_frame(_ctx, _frame) >= 0)
@@ -190,6 +197,7 @@ public sealed unsafe class FfmpegNative : Stream
             }
             ffmpeg.av_packet_unref(_pkt);
         }
+        // drain decoder
         if (ffmpeg.avcodec_send_packet(_ctx, null) >= 0 && ffmpeg.avcodec_receive_frame(_ctx, _frame) >= 0)
             return Resample();
         return -1;
@@ -220,7 +228,7 @@ public sealed unsafe class FfmpegNative : Stream
             lock (_rbLock)
             {
                 while (_rbLen == _rb.Length && !_stop && !_seekReq) Monitor.Wait(_rbLock);
-                if (_stop || _seekReq) return;
+                if (_stop || _seekReq) return; // drop remainder on seek/stop
                 int space = _rb.Length - _rbLen;
                 int n = Math.Min(len - pos, Math.Min(space, _rb.Length - _rbHead));
                 Buffer.BlockCopy(src, pos, _rb, _rbHead, n);
@@ -230,6 +238,7 @@ public sealed unsafe class FfmpegNative : Stream
         }
     }
 
+    // ---- consumer (audio thread) ----
     public override int Read(byte[] buffer, int offset, int count)
     {
         int total = 0;
@@ -238,7 +247,7 @@ public sealed unsafe class FfmpegNative : Stream
             while (count > 0)
             {
                 while (_rbLen == 0 && !_rbEof && !_stop) Monitor.Wait(_rbLock);
-                if (_rbLen == 0) break;
+                if (_rbLen == 0) break; // eof or stop
                 int n = Math.Min(count, Math.Min(_rbLen, _rb.Length - _rbTail));
                 Buffer.BlockCopy(_rb, _rbTail, buffer, offset, n);
                 _rbTail = (_rbTail + n) % _rb.Length; _rbLen -= n;
@@ -247,7 +256,7 @@ public sealed unsafe class FfmpegNative : Stream
                 Monitor.PulseAll(_rbLock);
             }
         }
-        return total;
+        return total; // 0 → EOF (WasapiOut stops → OnStopped advances)
     }
 
     private void DoSeek(double seconds)
@@ -259,6 +268,7 @@ public sealed unsafe class FfmpegNative : Stream
         _start = seconds;
     }
 
+    /// In-place seek: drop buffered audio + reposition on the decode thread.
     public void Seek(double seconds)
     {
         lock (_rbLock)
@@ -279,8 +289,6 @@ public sealed unsafe class FfmpegNative : Stream
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-    private void TryDeleteTemp() { try { if (_tempFile is not null && File.Exists(_tempFile)) File.Delete(_tempFile); } catch { } _tempFile = null; }
-
     private void FreeNative()
     {
         SwrContext* s = _swr; if (s is not null) ffmpeg.swr_free(&s); _swr = null;
@@ -288,7 +296,6 @@ public sealed unsafe class FfmpegNative : Stream
         AVPacket* p = _pkt; if (p is not null) ffmpeg.av_packet_free(&p); _pkt = null;
         AVCodecContext* c = _ctx; if (c is not null) ffmpeg.avcodec_free_context(&c); _ctx = null;
         AVFormatContext* fm = _fmt; if (fm is not null) ffmpeg.avformat_close_input(&fm); _fmt = null;
-        TryDeleteTemp();
     }
 
     protected override void Dispose(bool disposing)
