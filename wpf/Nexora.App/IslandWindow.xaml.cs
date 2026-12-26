@@ -897,7 +897,7 @@ public partial class IslandWindow : Window
                 }
             case "Screen":
                 {
-                    if (_measuring) { AddLine("Ảnh Screen Tools", 12, false); break; }
+                    if (_measuring) { AddLine("Đang tải ảnh…", 12, false); break; }
                     var bar = new Grid { Margin = new Thickness(0, 0, 0, 6) };
                     bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1038,7 +1038,6 @@ public partial class IslandWindow : Window
                 }
             default:
                 AddLine(name, 14, false);
-                AddLine("Chưa port sang WPF (sắp tới)", 11, true);
                 break;
         }
     }
@@ -1228,7 +1227,7 @@ public partial class IslandWindow : Window
         }
         else
         {
-            AddLine("Nguồn ngoài · điều khiển ở app gốc", 10, true);
+            AddLine("Nguồn ngoài", 10, true);
         }
     }
 

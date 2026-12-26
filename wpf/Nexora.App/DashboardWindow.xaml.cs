@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -51,6 +51,8 @@ public partial class DashboardWindow : Window
         YtmClient.SessionChanged += () => Dispatcher.Invoke(() =>
         {
             UpdateLoginBtn();
+            UpdateYtAccountUi();
+            _likedRequested = false; // new account → reload the liked set on next YouTube play
             if (_page == "music") { _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); }
         });
     }
@@ -532,12 +534,6 @@ public partial class DashboardWindow : Window
 
     private void MarkAllRead(object sender, RoutedEventArgs e) { CoreNative.Call("notifications.readAll"); LoadNotif(); }
     private void ClearNotifs(object sender, RoutedEventArgs e) { CoreNative.Call("notifications.clear"); LoadNotif(); }
-    private void AddTestNotif(object sender, RoutedEventArgs e)
-    {
-        CoreNative.Call("notifications.add", "{\"title\":\"Xin chào\",\"body\":\"Từ Dashboard\",\"source\":\"dashboard\"}");
-        LoadNotif();
-    }
-
     private void LoadProd()
     {
         WireProd();
@@ -843,7 +839,7 @@ public partial class DashboardWindow : Window
         if (signedIn) _entered = true;
         MusicGate.Visibility = _entered ? Visibility.Collapsed : Visibility.Visible;
     }
-    private void MGuest_Click(object sender, RoutedEventArgs e) { _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đang ở chế độ không đăng nhập — một số gợi ý cá nhân cần đăng nhập."); }
+    private void MGuest_Click(object sender, RoutedEventArgs e) { _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đang ở chế độ khách — một số gợi ý cần đăng nhập."); }
     private void MRefresh_Click(object sender, RoutedEventArgs e) { _homeLoaded = false; _ = LoadHome(); }
 
     private static string FmtTs(TimeSpan t) =>
@@ -859,8 +855,8 @@ public partial class DashboardWindow : Window
     }
     private void ShowPanel(string tag)
     {
-        var target = tag switch { "search" => SearchPanel, "library" => LibraryPanel, _ => (Panel)HomePanel };
-        foreach (var p in new Panel[] { HomePanel, SearchPanel, LibraryPanel })
+        var target = tag switch { "search" => SearchPanel, "library" => LibraryPanel, "detail" => DetailPanel, _ => (Panel)HomePanel };
+        foreach (var p in new Panel[] { HomePanel, SearchPanel, LibraryPanel, DetailPanel })
         {
             if (ReferenceEquals(p, target)) { p.Visibility = Visibility.Visible; Fade(p, 1); }
             else { p.Opacity = 0; p.Visibility = Visibility.Collapsed; }
@@ -944,11 +940,14 @@ public partial class DashboardWindow : Window
         var imgBox = new Grid { Height = 184 };
         var art = new Border { Width = 184, Height = 184, CornerRadius = new CornerRadius(14), ClipToBounds = true, Background = (Brush)FindResource("CardBrush") };
         art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 184, 184), 14, 14);
+        // Load art off the UI thread via the bounded/cached GetArtAsync (a synchronous BitmapImage
+        // UriSource for ~25 cards at once is what made pressing Enter lag — matches BuildFeedCard).
+        var img = new Image { Stretch = Stretch.UniformToFill };
+        art.Child = img;
         if (!string.IsNullOrEmpty(s.ThumbUrl))
         {
-            var bi = new BitmapImage();
-            bi.BeginInit(); bi.UriSource = new Uri(s.ThumbUrl); bi.DecodePixelWidth = 300; bi.EndInit();   // async load, like v2
-            art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill };
+            var u = s.ThumbUrl;
+            _ = Task.Run(async () => { var bmp = await YtmClient.GetArtAsync(u); if (bmp is not null) await Dispatcher.BeginInvoke(() => img.Source = bmp); });
         }
         imgBox.Children.Add(art);
 
@@ -978,6 +977,9 @@ public partial class DashboardWindow : Window
         var miQ = new MenuItem { Header = "Thêm vào hàng đợi" };
         miQ.Click += (_, _) => { MusicPlayer.Enqueue(s); SetStatus($"Đã thêm vào hàng đợi · {s.Title}"); };
         cm.Items.Add(miPlay); cm.Items.Add(miQ);
+        var miRadio = new MenuItem { Header = "Bắt đầu đài radio" };
+        miRadio.Click += (_, _) => StartRadioFor(s);
+        cm.Items.Add(new Separator()); cm.Items.Add(miRadio);
         card.ContextMenu = cm;
         return card;
     }
@@ -993,8 +995,16 @@ public partial class DashboardWindow : Window
         into.Children.Clear();
         _allShown = songs;
         var row = new WrapPanel();
-        foreach (var s in songs) row.Children.Add(BuildCard(s));
         into.Children.Add(row);
+        // Build in chunks across frames so a large result set doesn't hitch the UI thread on Enter.
+        int i = 0;
+        void Chunk()
+        {
+            int n = 0;
+            while (i < songs.Count && n < 8) { row.Children.Add(BuildCard(songs[i])); i++; n++; }
+            if (i < songs.Count) Dispatcher.BeginInvoke(new Action(Chunk), System.Windows.Threading.DispatcherPriority.Background);
+        }
+        Chunk();
     }
 
     // ---------------- home (Aeri-style: chips + song list + playlist cards) ----------------
@@ -1024,7 +1034,7 @@ public partial class DashboardWindow : Window
 
             if (home.Rows.Count == 0 && home.Chips.Count == 0) HomePanel.Children.Add(EmptyState());
 
-            SetStatus(home.Rows.Count > 0 ? "Trang chủ · bấm thẻ để phát / mở" : "Trang chủ trống");
+            SetStatus(home.Rows.Count > 0 ? "Trang chủ" : "Trang chủ trống");
             RefreshAvatar(); // avatar is captured during the home fetch
 
             // The personalized home can be sparse (esp. lighter accounts / no page continuation) — enrich with
@@ -1152,15 +1162,66 @@ public partial class DashboardWindow : Window
         }
         if (!string.IsNullOrEmpty(c.BrowseId))
         {
-            SetStatus($"Đang mở “{c.Title}”…");
-            try
-            {
-                var songs = await YtmClient.PlaylistSongsAsync(c.BrowseId, c.Params);
-                if (songs.Count > 0) { _allShown = songs; MusicPlayer.PlaySongs(songs, 0); SetStatus($"{c.Title} · {songs.Count} bài"); }
-                else SetStatus("Trống");
-            }
-            catch { SetStatus("Không mở được"); }
+            // Artist channels are "UC…"; albums ("MPRE…") and playlists ("PL/VL/RD…") render as a track page.
+            if (c.BrowseId.StartsWith("UC")) await ShowArtistPage(c.BrowseId, c.Title);
+            else await ShowAlbumPage(c.BrowseId, c.Title);
         }
+    }
+
+    // ---- artist / album detail pages (rendered into DetailPanel) ----
+    private async Task ShowArtistPage(string browseId, string fallbackName)
+    {
+        ShowPanel("detail");
+        DetailPanel.Children.Clear();
+        SetStatus($"Đang mở “{fallbackName}”…");
+        var artist = await YtmClient.ArtistPageAsync(browseId);
+        if (artist is null) { DetailPanel.Children.Add(EmptyState("Trống", "Không mở được trang nghệ sĩ.")); SetStatus("Không mở được"); return; }
+        DetailPanel.Children.Add(BuildDetailHeader(artist.Name, artist.Subtitle, artist.ThumbUrl, null, null));
+        foreach (var row in artist.Rows) DetailPanel.Children.Add(BuildShelfRow(row));
+        SetStatus(artist.Name);
+    }
+
+    private async Task ShowAlbumPage(string browseId, string fallbackTitle)
+    {
+        ShowPanel("detail");
+        DetailPanel.Children.Clear();
+        SetStatus($"Đang mở “{fallbackTitle}”…");
+        var album = await YtmClient.AlbumPageAsync(browseId);
+        if (album is null || album.Songs.Count == 0) { DetailPanel.Children.Add(EmptyState("Trống", "Không có bài trong mục này.")); SetStatus("Trống"); return; }
+        _allShown = album.Songs;
+        var songs = album.Songs;
+        DetailPanel.Children.Add(BuildDetailHeader(album.Title, album.Artist, album.ThumbUrl, "Phát tất cả", () => { _allShown = songs; MusicPlayer.PlaySongs(songs, 0); }));
+        var list = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+        foreach (var s in songs) list.Children.Add(BuildSongRow(s));
+        DetailPanel.Children.Add(list);
+        SetStatus($"{album.Title} · {songs.Count} bài");
+    }
+
+    // A detail header: big cover + title + subtitle + optional primary action (e.g. "Phát tất cả").
+    private Border BuildDetailHeader(string title, string subtitle, string thumbUrl, string? actionLabel, Action? onAction)
+    {
+        var g = new Grid { Margin = new Thickness(0, 4, 0, 8) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var art = new Border { Width = 150, Height = 150, CornerRadius = new CornerRadius(14), ClipToBounds = true, Background = (Brush)FindResource("FieldBrush") };
+        art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 150, 150), 14, 14);
+        var img = new Image { Stretch = Stretch.UniformToFill };
+        art.Child = img;
+        if (!string.IsNullOrEmpty(thumbUrl)) { var u = thumbUrl; _ = Task.Run(async () => { var bmp = await YtmClient.GetArtAsync(u); if (bmp is not null) await Dispatcher.BeginInvoke(() => img.Source = bmp); }); }
+        Grid.SetColumn(art, 0); g.Children.Add(art);
+        var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18, 0, 0, 6) };
+        var tt = new TextBlock { Text = title, FontSize = 30, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResource("FgBrush"), TextWrapping = TextWrapping.Wrap }; Ref(tt, TextBlock.ForegroundProperty, "FgBrush");
+        sp.Children.Add(tt);
+        if (!string.IsNullOrEmpty(subtitle)) { var sst = new TextBlock { Text = subtitle, FontSize = 14, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap }; Ref(sst, TextBlock.ForegroundProperty, "MutedBrush"); sp.Children.Add(sst); }
+        if (onAction is not null)
+        {
+            var pb = new Button { Content = actionLabel ?? "Phát", Style = (Style)Application.Current.Resources["PrimaryBtn"], HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 16, 0, 0) };
+            pb.Click += (_, _) => onAction();
+            PressFx(pb);
+            sp.Children.Add(pb);
+        }
+        Grid.SetColumn(sp, 1); g.Children.Add(sp);
+        return new Border { Child = g, Margin = new Thickness(0, 0, 0, 4) };
     }
 
     private Border BuildLoginBanner()
@@ -1208,8 +1269,10 @@ public partial class DashboardWindow : Window
 
         var art = new Border { Width = 48, Height = 48, CornerRadius = new CornerRadius(8), ClipToBounds = true, Background = (Brush)FindResource("CardBrush") };
         art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 48, 48), 8, 8);
+        var sImg = new Image { Stretch = Stretch.UniformToFill };
+        art.Child = sImg;
         if (!string.IsNullOrEmpty(s.ThumbUrl))
-        { var bi = new BitmapImage(); bi.BeginInit(); bi.UriSource = new Uri(s.ThumbUrl); bi.DecodePixelWidth = 120; bi.EndInit(); art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill }; }
+        { var u = s.ThumbUrl; _ = Task.Run(async () => { var bmp = await YtmClient.GetArtAsync(u); if (bmp is not null) await Dispatcher.BeginInvoke(() => sImg.Source = bmp); }); }
         Grid.SetColumn(art, 0); g.Children.Add(art);
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) };
@@ -1228,35 +1291,12 @@ public partial class DashboardWindow : Window
         row.MouseLeave += (_, _) => rowBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(System.Windows.Media.Colors.Transparent, TimeSpan.FromMilliseconds(180)));
         PressFx(row);
         row.MouseLeftButtonUp += (_, _) => PlayShown(s);
+        var rcm = new ContextMenu();
+        var rPlay = new MenuItem { Header = "Phát ngay" }; rPlay.Click += (_, _) => PlayShown(s);
+        var rRadio = new MenuItem { Header = "Bắt đầu đài radio" }; rRadio.Click += (_, _) => StartRadioFor(s);
+        rcm.Items.Add(rPlay); rcm.Items.Add(rRadio);
+        row.ContextMenu = rcm;
         return row;
-    }
-
-    private Border BuildPlaylistCard(YtmPlaylist pl)
-    {
-        var card = new Border { Width = 184, Margin = new Thickness(0, 0, 18, 20), Cursor = Cursors.Hand, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
-        var sp = new StackPanel();
-        var art = new Border { Width = 184, Height = 184, CornerRadius = new CornerRadius(14), ClipToBounds = true, Background = (Brush)FindResource("CardBrush") };
-        art.Clip = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 184, 184), 14, 14);
-        if (!string.IsNullOrEmpty(pl.ThumbUrl))
-        { var bi = new BitmapImage(); bi.BeginInit(); bi.UriSource = new Uri(pl.ThumbUrl); bi.DecodePixelWidth = 300; bi.EndInit(); art.Child = new Image { Source = bi, Stretch = Stretch.UniformToFill }; }
-        sp.Children.Add(art);
-        var pt = new TextBlock { Text = pl.Title, Margin = new Thickness(2, 10, 2, 0), FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgBrush"), TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, TextWrapping = TextWrapping.Wrap }; Ref(pt, TextBlock.ForegroundProperty, "FgBrush");
-        sp.Children.Add(pt);
-        if (!string.IsNullOrEmpty(pl.Subtitle)) { var ps = new TextBlock { Text = pl.Subtitle, Margin = new Thickness(2, 3, 2, 0), FontSize = 12, Foreground = (Brush)FindResource("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis }; Ref(ps, TextBlock.ForegroundProperty, "MutedBrush"); sp.Children.Add(ps); }
-        card.Child = sp;
-        CardFx(card);
-        card.MouseLeftButtonUp += async (_, _) =>
-        {
-            SetStatus($"Đang mở “{pl.Title}”…");
-            try
-            {
-                var songs = await YtmClient.PlaylistSongsAsync(pl.BrowseId, pl.Params);
-                if (songs.Count > 0) { RenderSongs(SearchPanel, songs); ShowPanel("search"); SetStatus($"{pl.Title} · {songs.Count} bài"); MusicPlayer.PlaySongs(songs, 0); }
-                else SetStatus("Danh sách trống");
-            }
-            catch { SetStatus("Không mở được danh sách"); }
-        };
-        return card;
     }
 
     // ---------------- search ----------------
@@ -1330,61 +1370,190 @@ public partial class DashboardWindow : Window
         return SuggestRow(g, () => { SuggestPopup.IsOpen = false; MusicPlayer.PlaySongs(new List<YtmSong> { song }, 0); SetStatus($"Đang phát · {song.Title}"); });
     }
 
+    private string _lastQuery = "";
     private async Task DoYtSearch()
     {
         string q = MSearch.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(q)) return;
+        _lastQuery = q;
         SuggestPopup.IsOpen = false;
         ShowPanel("search");
         SetStatus("Đang tìm…");
+        SearchPanel.Children.Clear();
+        SearchPanel.Children.Add(BuildSearchChips(null));
         try
         {
             var results = await YtmClient.SearchAsync(q);
-            RenderSongs(SearchPanel, results);
-            SetStatus(results.Count > 0 ? $"{results.Count} kết quả · bấm thẻ để phát" : "Không tìm thấy");
+            var host = new StackPanel();
+            RenderSongs(host, results);
+            SearchPanel.Children.Add(host);
+            SetStatus(results.Count > 0 ? $"{results.Count} kết quả" : "Không tìm thấy");
         }
         catch { SetStatus("Lỗi tìm kiếm (kiểm tra mạng)"); }
     }
 
-    // ---------------- radio / library ----------------
-    private async void MRadio_Click(object sender, RoutedEventArgs e)
+    // A row of type filters above search results (Songs / Albums / Artists / Playlists) — Aeri's Filter set.
+    private WrapPanel BuildSearchChips(string? active)
     {
-        string seed = MusicPlayer.YtCurrent?.VideoId ?? (_allShown.Count > 0 ? _allShown[0]?.VideoId : null);
-        if (string.IsNullOrEmpty(seed)) { SetStatus("Chọn/bật một bài trước để mở Radio"); return; }
-        ShowPanel("library");
-        SetStatus("Đang dựng Radio…");
-        try
+        var row = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
+        void Chip(string label, string filter)
         {
-            var radio = await YtmClient.RadioAsync(seed);
-            if (radio.Count == 0) { SetStatus("Radio trống"); return; }
-            int at = radio.FindIndex(s => s.VideoId == seed);
-            RenderSongs(LibraryResults, radio);
-            MusicPlayer.PlaySongs(radio, at >= 0 ? at : 0);
-            SetStatus($"Radio · {radio.Count} bài");
+            var b = new Button { Content = label, Margin = new Thickness(0, 0, 8, 8), Cursor = Cursors.Hand, FontWeight = FontWeights.SemiBold };
+            b.Style = (Style)PageMusic.Resources["ChipBtn"];
+            if (active == label) { b.Background = (Brush)FindResource("AccentBrush"); b.Foreground = (Brush)FindResource("OnAccentBrush"); }
+            b.Click += (_, _) => _ = RunSearchFilter(label, filter);
+            PressFx(b);
+            row.Children.Add(b);
         }
-        catch { SetStatus("Lỗi Radio"); }
+        Chip("Bài hát", YtmClient.SearchFilters.Songs);
+        Chip("Album", YtmClient.SearchFilters.Albums);
+        Chip("Nghệ sĩ", YtmClient.SearchFilters.Artists);
+        Chip("Playlist", YtmClient.SearchFilters.Playlists);
+        return row;
     }
 
+    private async Task RunSearchFilter(string label, string filter)
+    {
+        if (string.IsNullOrEmpty(_lastQuery)) return;
+        ShowPanel("search");
+        SetStatus($"Đang tìm {label.ToLower()}…");
+        SearchPanel.Children.Clear();
+        SearchPanel.Children.Add(BuildSearchChips(label));
+        var cards = await YtmClient.SearchCardsAsync(_lastQuery, filter);
+        if (cards.Count == 0) { SearchPanel.Children.Add(EmptyState("Không tìm thấy " + label.ToLower(), "Thử từ khoá khác.")); SetStatus("Không tìm thấy"); return; }
+        if (filter == YtmClient.SearchFilters.Songs)
+        {
+            // Songs: render as a playable list (clicking plays the whole filtered set, like the default search).
+            var songs = cards.Where(c => !string.IsNullOrEmpty(c.VideoId))
+                             .Select(c => new YtmSong(c.VideoId, c.Title, c.Subtitle, "", "", c.ThumbUrl)).ToList();
+            var host = new StackPanel();
+            RenderSongs(host, songs);
+            SearchPanel.Children.Add(host);
+            SetStatus($"{songs.Count} bài hát");
+        }
+        else
+        {
+            var wrap = new WrapPanel();
+            foreach (var c in cards) wrap.Children.Add(BuildFeedCard(c));
+            SearchPanel.Children.Add(wrap);
+            SetStatus($"{cards.Count} {label.ToLower()}");
+        }
+    }
+
+    // Save the current YouTube queue as a new private playlist on the account (Aeri: playlist/create).
+    private async void SaveQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy đăng nhập Google để lưu playlist"); return; }
+        if (!MusicPlayer.UsingYouTube || MusicPlayer.YtResults.Count == 0) { SetStatus("Hàng đợi không có bài từ YouTube Music"); return; }
+        var ids = new List<string>();
+        var seen = new HashSet<string>();
+        foreach (var s in MusicPlayer.YtResults) if (!string.IsNullOrEmpty(s.VideoId) && seen.Add(s.VideoId)) ids.Add(s.VideoId);
+        if (ids.Count == 0) { SetStatus("Hàng đợi không có bài hợp lệ"); return; }
+        var name = ThemedDialog.Prompt(this, "Lưu thành playlist", $"Tạo playlist mới với {ids.Count} bài đang trong hàng đợi.", "Playlist của tôi", "Lưu", "Huỷ");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        SetStatus("Đang tạo playlist…");
+        var (ok, _, err) = await YtmClient.CreatePlaylistAsync(name!, ids);
+        SetStatus(ok ? $"Đã lưu playlist “{name}” · {ids.Count} bài" : "Không lưu được: " + err);
+    }
+
+    // ---------------- library ----------------
     private async void MLiked_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.LikedAsync(), "Yêu thích");
     private async void MHistory2_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.HistoryAsync(), "Lịch sử");
     private async Task LoadPersonal(Func<Task<List<YtmSong>>> f, string label)
     {
-        if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy Đăng nhập Google trước"); return; }
+        if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy đăng nhập Google trước"); return; }
         ShowPanel("library");
         SetStatus("Đang tải " + label + "…");
         try
         {
             var list = await f();
             RenderSongs(LibraryResults, list);
-            SetStatus(list.Count > 0 ? $"{label} · {list.Count} bài · bấm thẻ để phát" : $"{label} trống");
+            SetStatus(list.Count > 0 ? $"{label} · {list.Count} bài" : $"{label} trống");
         }
         catch { SetStatus("Không tải được " + label); }
+    }
+
+    // ---- library: playlists / albums / artists as card grids ----
+    private async void MPlaylists_Click(object sender, RoutedEventArgs e) => await LoadLibraryCards("FEmusic_liked_playlists", "Playlist");
+    private async void MAlbums_Click(object sender, RoutedEventArgs e) => await LoadLibraryCards("FEmusic_liked_albums", "Album");
+    private async void MArtists_Click(object sender, RoutedEventArgs e) => await LoadLibraryCards("FEmusic_library_corpus_artists", "Nghệ sĩ");
+    private async Task LoadLibraryCards(string browseId, string label)
+    {
+        if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy đăng nhập Google trước"); return; }
+        ShowPanel("library");
+        SetStatus("Đang tải " + label + "…");
+        var cards = await YtmClient.BrowseCardsAsync(browseId);
+        LibraryResults.Children.Clear();
+        _allShown.Clear();
+        if (cards.Count == 0) { LibraryResults.Children.Add(EmptyState(label + " trống", "Bạn chưa có mục nào trong này.")); SetStatus(label + " trống"); return; }
+        var wrap = new WrapPanel();
+        foreach (var c in cards) wrap.Children.Add(BuildFeedCard(c));
+        LibraryResults.Children.Add(wrap);
+        SetStatus($"{label} · {cards.Count}");
+    }
+
+    // ---- like / unlike (heart) ----
+    private bool _likeGuard;
+    private async void MLike_Click(object sender, RoutedEventArgs e)
+    {
+        if (_likeGuard) return;
+        var vid = MusicPlayer.CurrentVideoId;
+        if (string.IsNullOrEmpty(vid)) { SetStatus("Chưa phát bài nào"); return; }
+        if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy đăng nhập Google để thích bài"); SetLikeButtons(false); return; }
+        bool nowLiked = (sender as System.Windows.Controls.Primitives.ToggleButton)?.IsChecked == true;
+        var btn = sender as System.Windows.Controls.Primitives.ToggleButton;
+        YtmClient.MarkLiked(vid!, nowLiked); // optimistic in the cache FIRST → the 500ms UI refresh won't flicker back
+        SetLikeButtons(nowLiked);
+        if (btn is not null) btn.IsEnabled = false;
+        bool ok = await YtmClient.SetLikedAsync(vid!, nowLiked);
+        if (btn is not null) btn.IsEnabled = true;
+        if (!ok) { YtmClient.MarkLiked(vid!, !nowLiked); SetLikeButtons(!nowLiked); SetStatus("Không lưu được (thử lại)"); }
+        else SetStatus(nowLiked ? "Đã thích" : "Đã bỏ thích");
+    }
+    private void SetLikeButtons(bool liked)
+    {
+        _likeGuard = true;
+        if (MLike is not null) MLike.IsChecked = liked;
+        if (NPLike is not null) NPLike.IsChecked = liked;
+        _likeGuard = false;
+    }
+    private bool _likedRequested;
+    private void EnsureLikedLoaded()
+    {
+        if (_likedRequested || YtmClient.Session is not { HasAuth: true }) return;
+        _likedRequested = true;
+        _ = Task.Run(async () =>
+        {
+            await YtmClient.LoadLikedSetAsync();
+            await Dispatcher.BeginInvoke(() => SetLikeButtons(YtmClient.IsKnownLiked(MusicPlayer.CurrentVideoId)));
+        });
+    }
+
+    // ---- radio / autoplay ----
+    private void RadioFromCurrent_Click(object sender, RoutedEventArgs e)
+    {
+        var vid = MusicPlayer.CurrentVideoId;
+        if (string.IsNullOrEmpty(vid)) { SetStatus("Chưa phát bài nào"); return; }
+        SetStatus("Đang mở đài radio…");
+        MusicPlayer.PlayRadio(vid!);
+    }
+    private void StartRadioFor(YtmSong s)
+    {
+        if (string.IsNullOrEmpty(s.VideoId)) { SetStatus("Bài này không mở được radio"); return; }
+        SetStatus("Đang mở đài radio…");
+        MusicPlayer.PlayRadio(s.VideoId);
     }
 
     private void UpdateLoginBtn()
     {
         bool signedIn = YtmClient.Session is { HasAuth: true };
-        if (MLoginBtn is not null) MLoginBtn.Content = signedIn ? "Đã đăng nhập" : "Đăng nhập Google";
+        // The logged-in state is shown by the header avatar + name; the library button is only the
+        // login entry point, so hide it once signed in (no redundant "Đã đăng nhập" chip).
+        if (MLoginBtn is not null)
+        {
+            MLoginBtn.Content = "Đăng nhập Google";
+            MLoginBtn.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
+        }
         if (AccountBtn is not null && AccountGlyph is not null)
         {
             var nm = YtmClient.Session?.Name;
@@ -1449,11 +1618,27 @@ public partial class DashboardWindow : Window
             AccountPopup.PlacementTarget = AccountBtn;
             AccountPopup.IsOpen = true;
         }
-        else MLogin_Click(sender, e);
+        else
+        {
+            // Signed out: the cookie fallback lives here (Music tab), not in the Google login window.
+            AccountMenu.Children.Clear();
+            AccountMenu.Children.Add(new TextBlock { Text = "Tài khoản YouTube Music", FontWeight = FontWeights.SemiBold, FontSize = 14, Margin = new Thickness(4, 2, 4, 8), Foreground = (Brush)Application.Current.Resources["FgBrush"] });
+            AccountMenu.Children.Add(BuildMenuRow("Đăng nhập bằng Google", () => { AccountPopup.IsOpen = false; MLogin_Click(sender, e); }));
+            AccountMenu.Children.Add(BuildMenuRow("Dán cookie", () => { AccountPopup.IsOpen = false; OpenCookieLogin(); }));
+            AccountPopup.PlacementTarget = AccountBtn;
+            AccountPopup.IsOpen = true;
+        }
+    }
+
+    private void OpenCookieLogin()
+    {
+        var w = new CookieLoginWindow { Owner = this };
+        if (w.ShowDialog() == true) { UpdateLoginBtn(); EnsureAccount(); _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đã đăng nhập bằng cookie."); }
     }
 
     private void DoLogout()
     {
+        if (!ThemedDialog.Confirm(this, "Đăng xuất", "Đăng xuất khỏi YouTube Music?\n\nBạn sẽ cần đăng nhập lại để nghe nhạc cá nhân hoá.", "Đăng xuất", "Huỷ")) return;
         try { YtmClient.Session?.Clear(); } catch { }
         YtmClient.Session = null;
         UpdateLoginBtn();
@@ -1477,6 +1662,26 @@ public partial class DashboardWindow : Window
         var w = new YtmLoginWindow { Owner = this };
         if (w.ShowDialog() == true) { UpdateLoginBtn(); EnsureAccount(); _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đã đăng nhập."); }
     }
+
+    // ---- Settings → YouTube Music account (matches Aeri: cookie paste is a hidden fallback here, not in the login window) ----
+    private void UpdateYtAccountUi()
+    {
+        if (YtAcctStatus is null) return;
+        var s = YtmClient.Session;
+        if (s is { HasAuth: true })
+        {
+            YtAcctStatus.Text = string.IsNullOrWhiteSpace(s.Name) ? "Đã đăng nhập" : s.Name;
+            YtLogoutBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            YtAcctStatus.Text = "Chưa đăng nhập";
+            YtLogoutBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+    private void YtGoogle_Click(object sender, RoutedEventArgs e) => MLogin_Click(sender, e);
+    private void YtLogout_Click(object sender, RoutedEventArgs e) => DoLogout();
+    private void YtOpenCookieWin_Click(object sender, RoutedEventArgs e) => OpenCookieLogin();
 
     // ---------------- queue panel ----------------
     private void MusicScroll_Wheel(object sender, MouseWheelEventArgs e)
@@ -1610,6 +1815,12 @@ public partial class DashboardWindow : Window
             MNowArtist.Text = MusicPlayer.Artist;
             MStatus.Text = MusicPlayer.IsPlaying ? "Đang phát · YouTube Music" : (string.IsNullOrEmpty(cur) ? "" : "Tạm dừng");
             MPlayBtn.Content = MusicPlayer.IsPlaying ? "\uE769" : "\uE768"; // pause / play (MDL2)
+            if (MusicPlayer.UsingYouTube && !string.IsNullOrEmpty(MusicPlayer.CurrentVideoId))
+            {
+                EnsureLikedLoaded();
+                SetLikeButtons(YtmClient.IsKnownLiked(MusicPlayer.CurrentVideoId));
+            }
+            else SetLikeButtons(false);
             var art = MusicPlayer.Art;
             if (!ReferenceEquals(art, _lastArtRef)) { _lastArtRef = art; MArt.Source = art; UpdateBackdrop(art); }
             var pos = MusicPlayer.Position; var dur = MusicPlayer.Duration;
@@ -2187,16 +2398,18 @@ public partial class DashboardWindow : Window
 
     private void ClearAllData(object sender, RoutedEventArgs e)
     {
-        var r = MessageBox.Show("Xoá toàn bộ dữ liệu (thông báo, task, ghi chú, nhắc, clipboard, kệ)? Cài đặt được giữ lại. Không thể hoàn tác.",
-            "NEXORA", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (r == MessageBoxResult.Yes) { CoreNative.Call("data.clear"); LoadSettings(); }
+        if (ThemedDialog.Confirm(this, "Xoá toàn bộ dữ liệu",
+                "Xoá toàn bộ dữ liệu (thông báo, task, ghi chú, nhắc, clipboard, kệ)? Cài đặt được giữ lại. Không thể hoàn tác.",
+                "Xoá hết", "Huỷ"))
+        { CoreNative.Call("data.clear"); LoadSettings(); }
     }
 
     private void ResetSettings(object sender, RoutedEventArgs e)
     {
-        var r = MessageBox.Show("Đặt lại toàn bộ cài đặt (theme, accent, autostart, retention, cạnh pill…)? Dữ liệu không bị xoá.",
-            "NEXORA", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (r == MessageBoxResult.Yes) { CoreNative.Call("settings.reset"); Theme.Apply(); LoadSettings(); }
+        if (ThemedDialog.Confirm(this, "Đặt lại cài đặt",
+                "Đặt lại toàn bộ cài đặt (theme, accent, autostart, retention, cạnh pill…)? Dữ liệu không bị xoá.",
+                "Đặt lại", "Huỷ"))
+        { CoreNative.Call("settings.reset"); Theme.Apply(); LoadSettings(); }
     }
 
     private string? _capturingHk;
@@ -2310,6 +2523,7 @@ public partial class DashboardWindow : Window
         ThemeLight.IsChecked = light; ThemeDark.IsChecked = !light;
         AutostartChk.IsChecked = Autostart.IsEnabled();
         NotifCaptureChk.IsChecked = Settings.Bool("notif_capture", true);
+        UpdateYtAccountUi();
         int vol = VolumeService.GetVolume();
         if (vol >= 0) { VolSlider.Value = vol; VolLabel.Text = $"{vol}%"; } else VolLabel.Text = "n/a";
 

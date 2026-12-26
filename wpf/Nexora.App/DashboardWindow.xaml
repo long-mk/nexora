@@ -159,7 +159,6 @@
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                             <Button Content="Đánh dấu tất cả đã đọc" Style="{StaticResource GhostBtn}" Click="MarkAllRead"/>
-                            <Button Content="Thêm test" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="AddTestNotif"/>
                             <Button Content="Xoá hết" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="ClearNotifs"/>
                         </StackPanel>
                         <ItemsControl x:Name="NotifList"/>
@@ -482,11 +481,14 @@
                                 <Grid>
                                     <StackPanel x:Name="HomePanel"/>
                                     <StackPanel x:Name="SearchPanel" Visibility="Collapsed" Opacity="0"/>
+                                    <StackPanel x:Name="DetailPanel" Visibility="Collapsed" Opacity="0"/>
                                     <StackPanel x:Name="LibraryPanel" Visibility="Collapsed" Opacity="0">
                                         <StackPanel Orientation="Horizontal">
                                             <Button Content="Yêu thích" Style="{StaticResource PillAction}" Click="MLiked_Click"/>
                                             <Button Content="Lịch sử" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MHistory2_Click"/>
-                                            <Button Content="Radio bài đang phát" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MRadio_Click"/>
+                                            <Button Content="Playlist" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MPlaylists_Click"/>
+                                            <Button Content="Album" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MAlbums_Click"/>
+                                            <Button Content="Nghệ sĩ" Style="{StaticResource PillAction}" Margin="10,0,0,0" Click="MArtists_Click"/>
                                             <Button x:Name="MLoginBtn" Content="Đăng nhập Google" Style="{StaticResource PrimaryBtn}" Margin="10,0,0,0" Click="MLogin_Click"/>
                                         </StackPanel>
                                         <StackPanel x:Name="LibraryResults" Margin="0,20,0,0"/>
@@ -496,7 +498,10 @@
                             <Border x:Name="QueuePanel" Grid.Column="1" Width="300" Margin="18,0,0,0" Visibility="Collapsed"
                                     Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="16">
                                 <DockPanel>
-                                    <TextBlock DockPanel.Dock="Top" Text="Hàng đợi" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource FgBrush}" Margin="16,14,16,10"/>
+                                    <Grid DockPanel.Dock="Top" Margin="16,14,16,10">
+                                        <TextBlock Text="Hàng đợi" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center"/>
+                                        <Button Content="Lưu playlist" Style="{StaticResource GhostBtn}" HorizontalAlignment="Right" Click="SaveQueue_Click" ToolTip="Lưu hàng đợi hiện tại thành playlist trên YouTube Music"/>
+                                    </Grid>
                                     <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsControl x:Name="QueueList"/></ScrollViewer>
                                 </DockPanel>
                             </Border>
@@ -521,6 +526,7 @@
                                     <TextBlock x:Name="MStatus" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,1,0,0" Opacity="0.85"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal">
+                                    <ToggleButton x:Name="MLike" Content="&#xE735;" Style="{StaticResource IconToggle}" ToolTip="Yêu thích" Click="MLike_Click" Margin="0,0,8,0"/>
                                     <Button Content="&#xE70E;" Style="{StaticResource IconT}" Click="OpenNowPlaying_Click" ToolTip="Toàn màn" Margin="0,0,8,0" x:Name="MExpandBtn"/>
                                     <StackPanel Width="220" VerticalAlignment="Center" Margin="0,0,16,0">
                                         <Slider x:Name="MSeek" Minimum="0" Maximum="1" VerticalAlignment="Center" Thumb.DragCompleted="MSeek_Drag"/>
@@ -546,6 +552,8 @@
                             <Button Content="&#xE70D;" Style="{StaticResource IconT}" HorizontalAlignment="Left" Click="CloseNowPlaying_Click" ToolTip="Đóng"/>
                             <TextBlock Text="ĐANG PHÁT" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <ToggleButton x:Name="NPLike" Content="&#xE735;" Style="{StaticResource IconToggle}" ToolTip="Yêu thích" Click="MLike_Click" Margin="0,0,4,0"/>
+                                <Button x:Name="NPRadioBtn" Content="&#xE995;" Style="{StaticResource IconT}" ToolTip="Đài radio từ bài này" Click="RadioFromCurrent_Click" Margin="0,0,4,0"/>
                                 <Button x:Name="KaraokeBtn" Content="&#xE7F3;" Style="{StaticResource IconT}" ToolTip="Karaoke toàn màn hình" Click="Karaoke_Click" Margin="0,0,4,0"/>
                                 <Button x:Name="SleepBtn" Content="&#xE916;" Style="{StaticResource IconT}" ToolTip="Hẹn giờ ngủ" Click="SleepBtn_Click"/>
                             </StackPanel>
@@ -694,6 +702,22 @@
                             <StackPanel>
                                 <TextBlock Text="CHỨC NĂNG" Style="{StaticResource SecHdr}"/>
                                 <ItemsControl x:Name="ModuleList"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource SecCard}">
+                            <StackPanel>
+                                <TextBlock Text="TÀI KHOẢN YOUTUBE MUSIC" Style="{StaticResource SecHdr}"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Trạng thái" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Width="90"/>
+                                    <TextBlock x:Name="YtAcctStatus" Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center" Text="Chưa đăng nhập"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                    <Button Content="Đăng nhập bằng Google" Style="{StaticResource PrimaryBtn}" Click="YtGoogle_Click"/>
+                                    <Button x:Name="YtLogoutBtn" Content="Đăng xuất" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Click="YtLogout_Click" Visibility="Collapsed"/>
+                                </StackPanel>
+                                <TextBlock Text="Nếu Google chặn cửa sổ đăng nhập, bạn có thể dán cookie từ trình duyệt đã đăng nhập YouTube Music." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,14,0,0" TextWrapping="Wrap"/>
+                                <Button Content="Dán cookie" Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="0,8,0,0" Click="YtOpenCookieWin_Click"/>
                             </StackPanel>
                         </Border>
 

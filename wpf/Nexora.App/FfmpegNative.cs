@@ -205,9 +205,9 @@ public sealed unsafe class FfmpegNative : Stream
                 while (_rbLen == _rb.Length && !_stop && !_seekReq) Monitor.Wait(_rbLock);
                 if (_stop || _seekReq) return; // drop remainder on seek/stop
                 int space = _rb.Length - _rbLen;
-                int n = Math.Min(len - pos, Math.Min(space, _rb.Length - _rbTail));
-                Buffer.BlockCopy(src, pos, _rb, _rbTail, n);
-                _rbTail = (_rbTail + n) % _rb.Length; _rbLen += n; pos += n;
+                int n = Math.Min(len - pos, Math.Min(space, _rb.Length - _rbHead));
+                Buffer.BlockCopy(src, pos, _rb, _rbHead, n);
+                _rbHead = (_rbHead + n) % _rb.Length; _rbLen += n; pos += n;
                 Monitor.PulseAll(_rbLock);
             }
         }

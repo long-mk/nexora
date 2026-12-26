@@ -18,6 +18,9 @@ public sealed class YtmSession
     public string? PageId { get; set; }
     public string Avatar { get; set; } = "";
     public string Name { get; set; } = "";
+    /// The browser's InnerTube visitorData captured at login — reusing it makes the app's personalized
+    /// home/mixes match the web far closer than the app's own (guest-bucket) visitorData.
+    public string VisitorData { get; set; } = "";
 
     private const string Origin = "https://music.youtube.com";
 
@@ -58,7 +61,11 @@ public sealed class YtmSession
 
     public void Apply(HttpRequestMessage req)
     {
-        req.Headers.TryAddWithoutValidation("Cookie", Cookie);
+        // Merge the consent cookie in (Build may already have set it for guest requests); keep the auth cookie authoritative.
+        var cookie = Cookie;
+        if (!cookie.Contains("SOCS=", System.StringComparison.Ordinal)) cookie = cookie + "; " + YtmClient.ConsentCookie;
+        req.Headers.Remove("Cookie");
+        req.Headers.TryAddWithoutValidation("Cookie", cookie);
         if (HasAuth)
         {
             req.Headers.TryAddWithoutValidation("Authorization", Authorization());
@@ -71,13 +78,17 @@ public sealed class YtmSession
     private static string StorePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexoraWpf", "ytm_session.dat");
 
+    /// The WebView2 user-data folder used only by the Google sign-in window. Centralized so logout can purge it.
+    public static string WebviewProfileDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexoraWpf", "wv2");
+
     public void Save()
     {
         try
         {
             var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
             {
-                ["cookie"] = Cookie, ["authUser"] = AuthUser, ["pageId"] = PageId ?? "", ["avatar"] = Avatar, ["name"] = Name,
+                ["cookie"] = Cookie, ["authUser"] = AuthUser, ["pageId"] = PageId ?? "", ["avatar"] = Avatar, ["name"] = Name, ["visitorData"] = VisitorData,
             });
             var enc = Protect(Encoding.UTF8.GetBytes(json));
             Directory.CreateDirectory(Path.GetDirectoryName(StorePath)!);
@@ -101,12 +112,19 @@ public sealed class YtmSession
                 PageId = r.GetProperty("pageId").GetString(),
                 Avatar = r.TryGetProperty("avatar", out var av) ? (av.GetString() ?? "") : "",
                 Name = r.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "") : "",
+                VisitorData = r.TryGetProperty("visitorData", out var vd) ? (vd.GetString() ?? "") : "",
             };
         }
         catch { return null; }
     }
 
-    public void Clear() { try { if (File.Exists(StorePath)) File.Delete(StorePath); } catch { } Cookie = ""; }
+    public void Clear()
+    {
+        try { if (File.Exists(StorePath)) File.Delete(StorePath); } catch { }
+        // Aeri: delete the sign-in webview profile so the next login starts fresh (no stale Google state).
+        try { if (Directory.Exists(WebviewProfileDir)) Directory.Delete(WebviewProfileDir, true); } catch { }
+        Cookie = "";
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DATA_BLOB { public int cbData; public IntPtr pbData; }

@@ -39,7 +39,36 @@ public sealed record YtmHome3(List<YtmChip> Chips, List<YtmRow> Rows);
 /// so we pick the AAC (itag 140) stream, which WPF's MediaPlayer plays directly over HTTP.
 public static class YtmClient
 {
+    // Fallback WEB_REMIX client version, used only if the live fetch at startup hasn't completed/failed.
+    // At startup we fetch the real INNERTUBE_CONTEXT_CLIENT_VERSION from music.youtube.com so the app sits in
+    // the SAME personalization bucket as the web (a stale pin yields a different, sparser feed).
     private const string WebRemixVersion = "1.20260707.12.00";
+    private static string _liveVersion = "";
+    /// The version actually sent on WEB_REMIX requests: the live-fetched one if available, else the pinned fallback.
+    public static string ClientVersion => !string.IsNullOrEmpty(_liveVersion) ? _liveVersion : WebRemixVersion;
+
+    /// Fetch the live INNERTUBE_CONTEXT_CLIENT_VERSION from the music.youtube.com page and cache it.
+    /// Called at startup (fire-and-forget) and persisted so a cold start already has the right bucket.
+    public static async Task RefreshClientVersionAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://music.youtube.com/");
+            req.Headers.TryAddWithoutValidation("User-Agent", ChromeUA);
+            req.Headers.TryAddWithoutValidation("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8");
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return;
+            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var m = Regex.Match(html, "INNERTUBE_CONTEXT_CLIENT_VERSION\":\"([^\"]+)\"");
+            if (m.Success) { var v = m.Groups[1].Value; if (v.Length > 0 && v != _liveVersion) { _liveVersion = v; try { Settings.Set("ytm_clientver", v); } catch { } } }
+            var vd = Regex.Match(html, "visitorData\":\"([^\"]+)\"");
+            if (vd.Success && string.IsNullOrEmpty(VisitorData)) RestoreVisitor(vd.Groups[1].Value);
+        }
+        catch { /* keep the pinned fallback */ }
+    }
+
+    /// Seed the cached live version from disk at startup (before the first home/search request).
+    public static void RestoreClientVersion(string? s) { if (!string.IsNullOrEmpty(s) && string.IsNullOrEmpty(_liveVersion)) _liveVersion = s!; }
     private const string ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
     private const string VisionOsUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -69,20 +98,12 @@ public static class YtmClient
     {
         var body = new Dictionary<string, object>
         {
-            ["context"] = new Dictionary<string, object>
-            {
-                ["client"] = new Dictionary<string, object>
-                {
-                    ["clientName"] = "WEB_REMIX", ["clientVersion"] = WebRemixVersion, ["hl"] = "vi", ["gl"] = "VN",
-                },
-            },
+            ["context"] = WebRemixContext(),
             ["query"] = query,
         };
-        using var req = Build("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        // useSession:true → search is now authenticated + personalized like the web (and suggestions already were).
+        using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body, true, ct,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).ConfigureAwait(false);
         CaptureVisitor(doc.RootElement);
 
         var items = new List<YtmSong>();
@@ -284,9 +305,8 @@ public static class YtmClient
         const string BrowseUrl = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
         var chips = new List<YtmChip>();
         var rows = new List<YtmRow>();
-        var seenShelf = new HashSet<string>();
 
-        void Collect(JsonElement root)
+        void CollectChips(JsonElement root)
         {
             foreach (var c in FindAll(root, "chipCloudChipRenderer"))
             {
@@ -296,29 +316,15 @@ public static class YtmClient
                     && be.TryGetProperty("params", out var pp) && pp.ValueKind == JsonValueKind.String) p = pp.GetString() ?? "";
                 if (!string.IsNullOrEmpty(t)) chips.Add(new YtmChip(t, p));
             }
-            foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer", "MtwoRowGridRenderer" })
-            {
-                foreach (var sh in FindAll(root, key))
-                {
-                    if (rows.Count >= 16) return;
-                    if (!seenShelf.Add(sh.ToString())) continue;
-                    string title = ShelfTitle(sh);
-                    var cards = ParseCards(sh, new HashSet<string>());
-                    if (cards.Count > 0) rows.Add(new YtmRow(string.IsNullOrWhiteSpace(title) ? "Gợi ý cho bạn" : title, cards.Take(24).ToList(), ContinuationToken(sh)));
-                }
-            }
         }
 
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = "FEmusic_home" };
         if (!string.IsNullOrEmpty(homeParams)) body["params"] = homeParams;
         string? cont = null;
-        using (var req = Build(BrowseUrl, body, ("User-Agent", ChromeUA)))
+        using (var doc = await PostJsonAsync(BrowseUrl, body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false))
         {
-            if (Session is { HasAuth: true }) Session.Apply(req);
-            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-            resp.EnsureSuccessStatusCode();
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            Collect(doc.RootElement);
+            CollectChips(doc.RootElement);
+            CollectRows(doc.RootElement, rows, new HashSet<string>());
             CaptureVisitor(doc.RootElement);
             cont = HomeContinuationToken(doc.RootElement);
         }
@@ -326,19 +332,16 @@ public static class YtmClient
         // The personalized home spans multiple continuation pages (Aeri's home_more). Follow the PAGE-level
         // continuation to gather the full feed instead of just the first 2 shelves.
         int rounds = 0;
+        var seenShelf = new HashSet<string>();
         while (!string.IsNullOrEmpty(cont) && rows.Count < 12 && rounds < 5 && !ct.IsCancellationRequested)
         {
             rounds++;
             var cbody = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["continuation"] = cont! };
             try
             {
-                using var creq = Build(BrowseUrl, cbody, ("User-Agent", ChromeUA));
-                if (Session is { HasAuth: true }) Session.Apply(creq);
-                using var cresp = await Http.SendAsync(creq, ct).ConfigureAwait(false);
-                if (!cresp.IsSuccessStatusCode) break;
-                using var cdoc = JsonDocument.Parse(await cresp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                using var cdoc = await PostJsonAsync(BrowseUrl, cbody, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
                 int before = rows.Count;
-                Collect(cdoc.RootElement);
+                CollectRows(cdoc.RootElement, rows, seenShelf);
                 cont = HomeContinuationToken(cdoc.RootElement);
                 if (rows.Count == before) break; // no progress → stop
             }
@@ -346,6 +349,22 @@ public static class YtmClient
         }
 
         return new YtmHome3(chips, rows);
+    }
+
+    // Flatten a browse/home response's shelves into titled card rows (shared by Home + Artist pages).
+    private static void CollectRows(JsonElement root, List<YtmRow> rows, HashSet<string> seenShelf)
+    {
+        foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicResponsiveGridRenderer", "MtwoRowGridRenderer" })
+        {
+            foreach (var sh in FindAll(root, key))
+            {
+                if (rows.Count >= 16) return;
+                if (!seenShelf.Add(sh.ToString())) continue;
+                string title = ShelfTitle(sh);
+                var cards = ParseCards(sh, new HashSet<string>());
+                if (cards.Count > 0) rows.Add(new YtmRow(string.IsNullOrWhiteSpace(title) ? "Gợi ý cho bạn" : title, cards.Take(24).ToList(), ContinuationToken(sh)));
+            }
+        }
     }
 
     // The page-level continuation token that loads the NEXT shelves of the home feed.
@@ -498,12 +517,8 @@ public static class YtmClient
     {
         if (string.IsNullOrEmpty(token)) return (new List<YtmCard>(), "");
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["continuation"] = token };
-        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        if (Session is { HasAuth: true }) Session.Apply(req);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).ConfigureAwait(false);
         var root = doc.RootElement;
         var cards = new List<YtmCard>();
         foreach (var muti in FindAll(root, "muteableMusicTwoRowItemRenderer"))
@@ -547,12 +562,9 @@ public static class YtmClient
     {
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
         if (!string.IsNullOrEmpty(prms)) body["params"] = prms;
-        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        if (Session is { HasAuth: true }) Session.Apply(req);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).ConfigureAwait(false);
+        CaptureVisitor(doc.RootElement);
         var songs = new List<YtmSong>();
         foreach (var it in FindAll(doc.RootElement, "musicResponsiveListItemRenderer")) { var s = ParseItem(it); if (s is not null) songs.Add(s); }
         return songs;
@@ -575,49 +587,27 @@ public static class YtmClient
     private static JsonElement Run0Parent(JsonElement el, string prop)
         => el.TryGetProperty(prop, out var v) ? v : default;
 
-    /// Radio / autoplay queue seeded from a song (playlistId RDAMVM<id>). Works without sign-in.
-    public static async Task<List<YtmSong>> RadioAsync(string videoId, CancellationToken ct = default)
+    private static Dictionary<string, object> WebRemixContext()
     {
-        var body = new Dictionary<string, object>
+        var client = new Dictionary<string, object>
         {
-            ["context"] = WebRemixContext(),
-            ["playlistId"] = "RDAMVM" + videoId,
-            ["params"] = "wAEB8gECeAE%3D",
-            ["enablePersistentPlaylistPanel"] = true,
-            ["isAudioOnly"] = true,
-            ["tunerSettingValue"] = "AUTOMIX_SETTING_NORMAL",
+            ["clientName"] = "WEB_REMIX", ["clientVersion"] = ClientVersion, ["hl"] = "vi", ["gl"] = "VN",
         };
-        using var req = Build("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-
-        var songs = new List<YtmSong>();
-        foreach (var p in FindAll(doc.RootElement, "playlistPanelVideoRenderer"))
-        {
-            string vid = FirstString(p, "videoId");
-            if (vid.Length != 11) continue;
-            string title = Run0(p, "title");
-            string artist = Run0(p, "longBylineText");
-            string dur = Run0(p, "lengthText");
-            string thumb = "";
-            foreach (var th in FindAll(p, "thumbnails"))
-                foreach (var s in th.EnumerateArray())
-                    if (s.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String) { thumb = u.GetString()!; break; }
-            songs.Add(new YtmSong(vid, title, artist, "", dur, UpgradeThumb(thumb, vid)));
-            if (songs.Count >= 50) break;
-        }
-        return songs;
+        // Sending a stable visitorData (the signed-in browser's when available, else the app's captured one)
+        // is what makes the home/search feed land in the SAME personalization bucket across restarts and match
+        // the web. Without it every request gets a fresh guest bucket → shelves vary "sometimes more, sometimes less".
+        var v = EffectiveVisitor();
+        if (!string.IsNullOrEmpty(v)) client["visitorData"] = v;
+        return new Dictionary<string, object> { ["client"] = client };
     }
 
-    private static Dictionary<string, object> WebRemixContext() => new()
+    /// The visitorData to send on WEB_REMIX requests: prefer the signed-in browser's captured one (closest to web),
+    /// otherwise the app's own persisted/captured visitor.
+    private static string EffectiveVisitor()
     {
-        ["client"] = new Dictionary<string, object>
-        {
-            ["clientName"] = "WEB_REMIX", ["clientVersion"] = WebRemixVersion, ["hl"] = "vi", ["gl"] = "VN",
-        },
-    };
+        if (Session is { HasAuth: true } s && !string.IsNullOrEmpty(s.VisitorData)) return s.VisitorData;
+        return VisitorData;
+    }
 
     /// The first runs[0].text under a property (e.g. a renderer's "title").
     private static string Run0(JsonElement el, string prop)
@@ -628,29 +618,74 @@ public static class YtmClient
         return "";
     }
 
+    // WEB_REMIX search song rows insert a type badge ("Bài hát"/"Video"/…) as a run before the artist;
+    // skip these so the artist/album fields aren't polluted (verified via harness: artist came back "Bài hát").
+    private static readonly HashSet<string> TypeLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Bài hát","Video","Album","Nghệ sĩ","Danh sách phát","Đơn","EP","Trạm phát sóng","Podcast","Tập",
+        "Song","Artist","Playlist","Single","Radio","Podcast episode","Episode",
+    };
+
     private static YtmSong? ParseItem(JsonElement item)
     {
         string videoId = FirstString(item, "videoId");
 
-        var texts = new List<string>();
-        foreach (var r in FindAll(item, "runs"))
-            foreach (var run in r.EnumerateArray())
-                if (run.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
-                {
-                    var s = t.GetString()!;
-                    if (!string.IsNullOrWhiteSpace(s)) texts.Add(s.Trim());
-                }
-
-        string title = texts.Count > 0 ? texts[0] : "";
-        string duration = "";
-        var rest = new List<string>();
-        for (int i = 1; i < texts.Count; i++)
+        // WEB_REMIX song rows lay out as flexColumns: [0]=title, [1]="artist • album • duration", [2]=play count.
+        // Parse by column (ignore the play-count column) so artist/album aren't polluted by badges or counts.
+        var cols = new List<List<string>>();
+        if (item.TryGetProperty("flexColumns", out var fcs) && fcs.ValueKind == JsonValueKind.Array)
         {
-            if (string.IsNullOrEmpty(duration) && TimeRx.IsMatch(texts[i])) { duration = texts[i]; continue; }
-            rest.Add(texts[i]);
+            foreach (var col in fcs.EnumerateArray())
+            {
+                var runs = new List<string>();
+                if (col.TryGetProperty("musicResponsiveListItemFlexColumnRenderer", out var fc)
+                    && fc.TryGetProperty("text", out var tx) && tx.TryGetProperty("runs", out var rr) && rr.ValueKind == JsonValueKind.Array)
+                    foreach (var run in rr.EnumerateArray())
+                        if (run.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                            runs.Add(t.GetString()!.Trim());
+                cols.Add(runs);
+            }
         }
-        string artist = rest.Count > 0 ? rest[0] : "";
-        string album = rest.Count > 1 ? rest[1] : "";
+
+        string title = cols.Count > 0 ? string.Concat(cols[0]) : "";
+        string artist = "", album = "", duration = "";
+        if (cols.Count > 1)
+        {
+            var segs = new List<string>();
+            foreach (var s in cols[1])
+            {
+                if (s.Length == 0 || s.All(c => "•· ".Contains(c))) continue; // separators
+                if (TypeLabels.Contains(s)) continue;                          // "Bài hát" etc. badges
+                if (string.IsNullOrEmpty(duration) && TimeRx.IsMatch(s)) { duration = s; continue; }
+                segs.Add(s);
+            }
+            if (segs.Count > 0) artist = segs[0];
+            if (segs.Count > 1) album = segs[1];
+        }
+        else
+        {
+            // Fallback for rows without flexColumns (kept simple; still skip badges/separators).
+            var texts = new List<string>();
+            foreach (var r in FindAll(item, "runs"))
+                foreach (var run in r.EnumerateArray())
+                    if (run.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                    { var s = t.GetString()!.Trim(); if (!string.IsNullOrWhiteSpace(s)) texts.Add(s); }
+            if (texts.Count > 0) title = texts[0];
+            for (int i = 1; i < texts.Count; i++)
+            {
+                if (string.IsNullOrEmpty(duration) && TimeRx.IsMatch(texts[i])) { duration = texts[i]; continue; }
+                if (TypeLabels.Contains(texts[i]) || texts[i].All(c => "•·-–— ".Contains(c))) continue;
+                if (string.IsNullOrEmpty(artist)) artist = texts[i]; else if (string.IsNullOrEmpty(album)) album = texts[i];
+            }
+        }
+
+        // Album/playlist tracklist rows put the duration in a fixedColumn, not the byline runs.
+        if (string.IsNullOrEmpty(duration) && item.TryGetProperty("fixedColumns", out var fcs2) && fcs2.ValueKind == JsonValueKind.Array)
+            foreach (var fc in fcs2.EnumerateArray())
+                foreach (var r in FindAll(fc, "runs"))
+                    foreach (var run in r.EnumerateArray())
+                        if (run.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                        { var s = t.GetString()!.Trim(); if (TimeRx.IsMatch(s)) { duration = s; break; } }
 
         string thumb = "";
         foreach (var key in new[] { "thumbnails", "sources" })
@@ -685,8 +720,18 @@ public static class YtmClient
     private static void CaptureVisitor(JsonElement root)
     {
         if (root.TryGetProperty("responseContext", out var rc) && rc.TryGetProperty("visitorData", out var v)
-            && v.ValueKind == JsonValueKind.String) { var s = v.GetString(); if (!string.IsNullOrEmpty(s)) VisitorData = s!; }
+            && v.ValueKind == JsonValueKind.String)
+        {
+            var s = v.GetString();
+            // Persist so a COLD start already has a valid visitorData → the first home load is fully
+            // personalized (otherwise the very first request after restart has none → fewer shelves).
+            if (!string.IsNullOrEmpty(s) && s != VisitorData) { VisitorData = s!; try { Settings.Set("ytm_visitor", s!); } catch { } }
+        }
     }
+
+    /// Seed the cached visitorData from disk at startup (before the first home/player request).
+    public static void RestoreVisitor(string? s) { if (!string.IsNullOrEmpty(s) && string.IsNullOrEmpty(VisitorData)) VisitorData = s!; }
+
 
     /// Resolve a playable AAC (itag 140) stream URL via the VISIONOS player client (Aeri's primary path:
     /// plain, un-ciphered URLs, streamed directly — no PO token, no file). Self-heals visitorData so
@@ -821,12 +866,50 @@ public static class YtmClient
             req.Headers.Remove("User-Agent");
             req.Headers.TryAddWithoutValidation("User-Agent", ChromeUA);
             req.Headers.TryAddWithoutValidation("X-YouTube-Client-Name", "67");
-            req.Headers.TryAddWithoutValidation("X-YouTube-Client-Version", WebRemixVersion);
+            req.Headers.TryAddWithoutValidation("X-YouTube-Client-Version", ClientVersion);
             req.Headers.TryAddWithoutValidation("Origin", "https://music.youtube.com");
             req.Headers.TryAddWithoutValidation("X-Origin", "https://music.youtube.com");
             req.Headers.TryAddWithoutValidation("Referer", "https://music.youtube.com/");
+            var v = EffectiveVisitor();
+            if (!string.IsNullOrEmpty(v)) req.Headers.TryAddWithoutValidation("X-Goog-Visitor-Id", v);
+            // Accept YouTube's cookie-consent (SOCS) so anonymous requests return the real feed, not a consent stub.
+            // Matches Aeri (ytmapi.rs CONSENT). When signed-in, YtmSession.Apply merges this into the auth cookie.
+            if (!req.Headers.Contains("Cookie")) req.Headers.TryAddWithoutValidation("Cookie", ConsentCookie);
         }
         return req;
+    }
+
+    /// YouTube's cookie-consent acceptance value — prevents the consent interstitial from blanking the guest feed.
+    public const string ConsentCookie = "SOCS=CAISAiAD";
+
+    // A browse/search POST that survives transient throttling (HTTP 429 / 5xx / network blip) with bounded
+    // backoff instead of throwing on the first hiccup — so the feed is reliably full rather than "sometimes empty".
+    private static async Task<JsonDocument> PostJsonAsync(string url, object body, bool useSession,
+        CancellationToken ct, params (string, string)[] headers)
+    {
+        const int attempts = 3;
+        Exception last = null;
+        for (int i = 0; i < attempts; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var req = Build(url, body, headers);
+                if (useSession && Session is { HasAuth: true }) Session.Apply(req);
+                using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+                int code = (int)resp.StatusCode;
+                if (code == 429 || code >= 500) { last = new HttpRequestException($"HTTP {code}"); await Backoff(i, ct); continue; }
+                resp.EnsureSuccessStatusCode();
+                return JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { last = ex; await Backoff(i, ct); }
+        }
+        throw last ?? new HttpRequestException("request failed");
+    }
+    private static async Task Backoff(int attempt, CancellationToken ct)
+    {
+        try { await Task.Delay(350 * (attempt + 1), ct).ConfigureAwait(false); } catch { }
     }
 
     /// Liked songs (auth). Returns empty when signed out.
@@ -838,12 +921,9 @@ public static class YtmClient
     private static async Task<List<YtmSong>> BrowseSongsAsync(string browseId, CancellationToken ct)
     {
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
-        using var req = Build("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body,
-            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"));
-        if (Session is { HasAuth: true }) Session.Apply(req);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct,
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).ConfigureAwait(false);
+        CaptureVisitor(doc.RootElement);
         var songs = new List<YtmSong>();
         foreach (var it in FindAll(doc.RootElement, "musicResponsiveListItemRenderer"))
         {
@@ -851,6 +931,306 @@ public static class YtmClient
             if (s is not null) songs.Add(s);
         }
         return songs;
+    }
+
+    // ---- Phase 2: like / unlike (YouTube Music like button: like/like + like/removelike) ----
+    private static readonly HashSet<string> _liked = new();
+
+    public static bool IsKnownLiked(string? videoId) => !string.IsNullOrEmpty(videoId) && _liked.Contains(videoId!);
+    public static void MarkLiked(string videoId, bool liked) { if (liked) _liked.Add(videoId); else _liked.Remove(videoId); }
+
+    /// Load the account's liked videoIds into the cache (source of truth for the heart button).
+    public static async Task LoadLikedSetAsync(CancellationToken ct = default)
+    {
+        if (Session is not { HasAuth: true }) return;
+        try
+        {
+            var songs = await LikedAsync(ct).ConfigureAwait(false);
+            _liked.Clear();
+            foreach (var s in songs) if (!string.IsNullOrEmpty(s.VideoId)) _liked.Add(s.VideoId);
+        }
+        catch { /* keep whatever we had */ }
+    }
+
+    /// Like or unlike a song (auth). YouTube Music's like button uses like/like + like/removelike
+    /// with {target:{videoId}} — NOT browse/edit_playlist on "LM" (that 400s for a single like; verified live).
+    public static async Task<bool> SetLikedAsync(string videoId, bool liked, CancellationToken ct = default)
+    {
+        if (Session is not { HasAuth: true } || string.IsNullOrEmpty(videoId)) return false;
+        var endpoint = liked ? "like/like" : "like/removelike";
+        var body = new Dictionary<string, object>
+        {
+            ["context"] = WebRemixContext(),
+            ["target"] = new Dictionary<string, object> { ["videoId"] = videoId },
+        };
+        try
+        {
+            using var doc = await PostJsonAsync($"https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            MarkLiked(videoId, liked);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    // ---- Phase 2: library (playlists / albums / artists) as card grids ----
+    public static async Task<List<YtmCard>> BrowseCardsAsync(string browseId, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        try
+        {
+            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            CaptureVisitor(doc.RootElement);
+            return ParseCards(doc.RootElement, new HashSet<string>());
+        }
+        catch { return new List<YtmCard>(); }
+    }
+
+    // ---- Phase 2: artist / album detail pages ----
+    public sealed record YtmArtist(string Name, string Subtitle, string ThumbUrl, List<YtmRow> Rows);
+    public sealed record YtmAlbum(string Title, string Artist, string ThumbUrl, List<YtmSong> Songs);
+
+    private static string HeaderTitle(JsonElement h)
+    {
+        string t = Run0(h, "title");
+        if (!string.IsNullOrEmpty(t)) return t;
+        if (h.TryGetProperty("title", out var tt) && tt.ValueKind == JsonValueKind.Object && tt.TryGetProperty("simpleText", out var st) && st.ValueKind == JsonValueKind.String) return st.GetString() ?? "";
+        return "";
+    }
+
+    public static async Task<YtmArtist?> ArtistPageAsync(string browseId, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        try
+        {
+            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            var root = doc.RootElement;
+            CaptureVisitor(root);
+            string name = "", sub = "", thumb = "";
+            foreach (var hk in new[] { "musicResponsiveHeaderRenderer", "musicVisualHeaderRenderer", "musicImmersiveHeaderRenderer" })
+                foreach (var h in FindAll(root, hk))
+                {
+                    name = HeaderTitle(h);
+                    if (!string.IsNullOrEmpty(name)) { sub = SecondRun(h, "subtitle"); thumb = FirstThumb(h); break; }
+                }
+            var rows = new List<YtmRow>();
+            CollectRows(root, rows, new HashSet<string>());
+            if (string.IsNullOrEmpty(name) && rows.Count == 0) return null;
+            return new YtmArtist(name, sub, UpgradeThumb(thumb, ""), rows);
+        }
+        catch { return null; }
+    }
+
+    public static async Task<YtmAlbum?> AlbumPageAsync(string browseId, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        try
+        {
+            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            var root = doc.RootElement;
+            CaptureVisitor(root);
+            string title = "", artist = "", thumb = "";
+            foreach (var hk in new[] { "musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicItemHeaderRenderer" })
+                foreach (var h in FindAll(root, hk))
+                {
+                    title = HeaderTitle(h);
+                    if (!string.IsNullOrEmpty(title)) { artist = FirstSubRun(h, "subtitle"); thumb = FirstThumb(h); break; }
+                }
+            var songs = new List<YtmSong>();
+            var seen = new HashSet<string>();
+            foreach (var it in FindAll(root, "musicResponsiveListItemRenderer"))
+            {
+                var s = ParseItem(it);
+                if (s is not null && !string.IsNullOrEmpty(s.VideoId) && seen.Add(s.VideoId)) songs.Add(s);
+            }
+            // Album header subtitle is usually just "type • year" (no artist) → the first track's artist is the reliable source.
+            if (songs.Count > 0 && !string.IsNullOrEmpty(songs[0].Artist)) artist = songs[0].Artist;
+            if (songs.Count == 0 && string.IsNullOrEmpty(title)) return null;
+            return new YtmAlbum(title, artist, UpgradeThumb(thumb, ""), songs);
+        }
+        catch { return null; }
+    }
+
+    // subtitle can be a single runs list or a list of run-groups; take the 2nd text run (artist/year).
+    // subtitle runs list → the 2nd meaningful text (used for artist-page subtitle).
+    private static string SecondRun(JsonElement el, string prop)
+    {
+        var texts = SubRuns(el, prop);
+        return texts.Count > 1 ? texts[1] : "";
+    }
+    // subtitle runs list → the 1st meaningful text (album artist is the first segment, before year/count).
+    private static string FirstSubRun(JsonElement el, string prop)
+    {
+        var texts = SubRuns(el, prop);
+        return texts.Count > 0 ? texts[0] : "";
+    }
+    private static List<string> SubRuns(JsonElement el, string prop)
+    {
+        var texts = new List<string>();
+        if (!el.TryGetProperty(prop, out var p)) return texts;
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
+            foreach (var r in runs.EnumerateArray())
+                if (r.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String) { var s = t.GetString()!.Trim(); if (s.Length > 0 && s != "•" && !TypeLabels.Contains(s)) texts.Add(s); }
+        return texts;
+    }
+
+    // ---- Phase 2: radio / autoplay (Aeri: next with RDAMVM<videoId>) ----
+    public static async Task<List<YtmSong>> StartRadioAsync(string videoId, int limit = 50, CancellationToken ct = default)
+    {
+        const string NextUrl = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
+        var songs = new List<YtmSong>();
+        if (string.IsNullOrEmpty(videoId)) return songs;
+        var body = new Dictionary<string, object>
+        {
+            ["context"] = WebRemixContext(),
+            ["playlistId"] = "RDAMVM" + videoId,
+            ["params"] = "wAEB8gECeAE%3D",
+            ["enablePersistentPlaylistPanel"] = true,
+            ["isAudioOnly"] = true,
+            ["tunerSettingValue"] = "AUTOMIX_SETTING_NORMAL",
+        };
+        try
+        {
+            using var doc = await PostJsonAsync(NextUrl, body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            ParseRadioPanel(doc.RootElement, songs);
+            string? token = ContinuationToken(doc.RootElement);
+            int guard = 0;
+            while (songs.Count < limit && !string.IsNullOrEmpty(token) && guard++ < 5 && !ct.IsCancellationRequested)
+            {
+                var cb = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["continuation"] = token!, ["enablePersistentPlaylistPanel"] = true, ["isAudioOnly"] = true };
+                try
+                {
+                    using var cdoc = await PostJsonAsync(NextUrl, cb, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+                    int before = songs.Count;
+                    ParseRadioPanel(cdoc.RootElement, songs);
+                    token = ContinuationToken(cdoc.RootElement);
+                    if (songs.Count == before) break;
+                }
+                catch { break; }
+            }
+        }
+        catch { }
+        return songs;
+    }
+
+    private static void ParseRadioPanel(JsonElement root, List<YtmSong> into)
+    {
+        var seen = new HashSet<string>();
+        foreach (var s in into) if (!string.IsNullOrEmpty(s.VideoId)) seen.Add(s.VideoId);
+        foreach (var el in FindAll(root, "playlistPanelVideoRenderer"))
+        {
+            var vid = FirstString(el, "videoId");
+            if (string.IsNullOrEmpty(vid) || !seen.Add(vid)) continue;
+            string title = PanelText(el, "title");
+            string artist = PanelText(el, "longBylineText");
+            if (string.IsNullOrEmpty(artist)) artist = PanelText(el, "shortBylineText");
+            string dur = PanelText(el, "lengthText");
+            into.Add(new YtmSong(vid, title, artist, "", dur, UpgradeThumb(FirstThumb(el), vid)));
+        }
+    }
+
+    // A panel item's text field, which is either { simpleText } or { runs[] }.
+    private static string PanelText(JsonElement el, string prop)
+    {
+        if (!el.TryGetProperty(prop, out var p) || p.ValueKind != JsonValueKind.Object) return "";
+        if (p.TryGetProperty("simpleText", out var st) && st.ValueKind == JsonValueKind.String) return st.GetString() ?? "";
+        if (p.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array) return ConcatRuns(runs);
+        return "";
+    }
+
+    // ---- Phase 3: filtered search (Aeri Filter::params) + save queue as playlist ----
+
+    /// InnerTube search `params` per result type (verbatim from Aeri ytm.rs Filter::params).
+    public static class SearchFilters
+    {
+        public const string Songs = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+        public const string Albums = "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+        public const string Artists = "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+        public const string Playlists = "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D";
+    }
+
+    /// Search returning mixed cards (songs play via VideoId; albums/artists/playlists open by BrowseId).
+    /// `filterParams` is one of <see cref="SearchFilters"/> (or null for the default/top-result search).
+    public static async Task<List<YtmCard>> SearchCardsAsync(string query, string? filterParams, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["query"] = query };
+        if (!string.IsNullOrEmpty(filterParams)) body["params"] = filterParams!;
+        try
+        {
+            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body, true, ct,
+                ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).ConfigureAwait(false);
+            CaptureVisitor(doc.RootElement);
+            return ParseSearchCards(doc.RootElement);
+        }
+        catch { return new List<YtmCard>(); }
+    }
+
+    // Search rows are musicResponsiveListItemRenderer whose TOP-LEVEL navigationEndpoint is either a
+    // watchEndpoint (song → videoId) or a browseEndpoint (album/artist/playlist → browseId). Also pick up
+    // two-row tiles. Returns cards OpenCard can act on.
+    private static List<YtmCard> ParseSearchCards(JsonElement root)
+    {
+        var cards = new List<YtmCard>();
+        var seen = new HashSet<string>();
+        foreach (var el in FindAll(root, "musicResponsiveListItemRenderer"))
+        {
+            if (!seen.Add(el.ToString())) continue;
+            string vid = "", bid = "", prm = "";
+            if (el.TryGetProperty("navigationEndpoint", out var ep) && ep.ValueKind == JsonValueKind.Object)
+            {
+                if (ep.TryGetProperty("watchEndpoint", out var we) && we.ValueKind == JsonValueKind.Object
+                    && we.TryGetProperty("videoId", out var v) && v.ValueKind == JsonValueKind.String) vid = v.GetString() ?? "";
+                if (ep.TryGetProperty("browseEndpoint", out var be) && be.ValueKind == JsonValueKind.Object)
+                {
+                    if (be.TryGetProperty("browseId", out var b) && b.ValueKind == JsonValueKind.String) bid = b.GetString() ?? "";
+                    if (be.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.String) prm = p.GetString() ?? "";
+                }
+            }
+            // Song rows carry the id in playlistItemData.videoId (their navigationEndpoint is often empty).
+            if (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid)
+                && el.TryGetProperty("playlistItemData", out var pid) && pid.ValueKind == JsonValueKind.Object
+                && pid.TryGetProperty("videoId", out var pv) && pv.ValueKind == JsonValueKind.String) vid = pv.GetString() ?? "";
+            var texts = new List<string>();
+            foreach (var r in FindAll(el, "runs"))
+                foreach (var rr in r.EnumerateArray())
+                    if (rr.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String) { var s = t.GetString()!.Trim(); if (!string.IsNullOrEmpty(s) && s != "•") texts.Add(s); }
+            string title = texts.Count > 0 ? texts[0] : "";
+            string sub = texts.Count > 1 ? string.Join(" · ", texts.GetRange(1, Math.Min(2, texts.Count - 1))) : "";
+            if (string.IsNullOrEmpty(title) || (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid))) continue;
+            cards.Add(new YtmCard(title, sub, vid, bid, prm, UpgradeThumb(FirstThumb(el), vid)));
+            if (cards.Count >= 30) break;
+        }
+        foreach (var tr in FindAll(root, "musicTwoRowItemRenderer"))
+        {
+            if (!seen.Add(tr.ToString())) continue;
+            var c = CardFromTwoRow(tr);
+            if (c is not null && cards.Count < 30) cards.Add(c);
+        }
+        return cards;
+    }
+
+    /// Create a private playlist from the given videoIds (Aeri: playlist/create). Returns (ok, playlistId, error).
+    public static async Task<(bool ok, string id, string error)> CreatePlaylistAsync(string title, List<string> videoIds, CancellationToken ct = default)
+    {
+        if (Session is not { HasAuth: true }) return (false, "", "Cần đăng nhập Google");
+        if (videoIds.Count == 0) return (false, "", "Hàng đợi trống");
+        var body = new Dictionary<string, object>
+        {
+            ["context"] = WebRemixContext(),
+            ["title"] = title,
+            ["description"] = "",
+            ["privacyStatus"] = "PRIVATE",
+            ["videoIds"] = videoIds,
+        };
+        try
+        {
+            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/playlist/create?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            // Read the TOP-LEVEL playlistId (a deep FirstString can hit an unrelated nested field).
+            string pid = "";
+            if (doc.RootElement.TryGetProperty("playlistId", out var pl) && pl.ValueKind == JsonValueKind.String) pid = pl.GetString() ?? "";
+            if (string.IsNullOrEmpty(pid)) pid = FirstString(doc.RootElement, "playlistId");
+            return string.IsNullOrEmpty(pid) ? (false, "", "YouTube không tạo playlist") : (true, pid, "");
+        }
+        catch (Exception ex) { return (false, "", "Lỗi: " + ex.Message); }
     }
 
     // --- small recursive JSON helpers ---
@@ -877,5 +1257,47 @@ public static class YtmClient
         foreach (var found in FindAll(el, prop))
             if (found.ValueKind == JsonValueKind.String) return found.GetString() ?? "";
         return "";
+    }
+
+    // ---- manual cookie sign-in (Settings fallback, when the embedded webview is blocked) ----
+
+    /// Build a signed-in session from a Cookie header pasted from the browser's DevTools.
+    /// Returns null when the header has no SAPISID (i.e. not actually signed in). Extracts visitorData
+    /// from VISITOR_INFO1_LIVE. Port of Aeri's normalize_cookie_header + the cookie path in account.rs.
+    public static YtmSession? SessionFromCookieHeader(string raw)
+    {
+        var header = NormalizeCookieHeader(raw);
+        if (!header.Contains("SAPISID=") && !header.Contains("__Secure-1PAPISID=")) return null;
+        var sess = new YtmSession { Cookie = header, AuthUser = 0, PageId = null };
+        if (!sess.HasAuth) return null;
+        var m = Regex.Match(header, @"(?:^|;\s*)VISITOR_INFO1_LIVE=([^;]+)");
+        if (m.Success) sess.VisitorData = m.Groups[1].Value;
+        return sess;
+    }
+
+    /// Drop an optional "Cookie:" prefix and outer quotes, and rejoin a DevTools header pasted across several
+    /// lines (line breaks become spaces): put "; " back where a new `name=` cookie starts, keep spaces inside a
+    /// value otherwise. Mirrors Aeri's normalize_cookie_header.
+    public static string NormalizeCookieHeader(string raw)
+    {
+        var s = Unquote((raw ?? "").Trim());
+        int colon = s.IndexOf(':');
+        if (colon > 0 && string.Equals(s.Substring(0, colon).Trim(), "cookie", StringComparison.OrdinalIgnoreCase))
+            s = Unquote(s.Substring(colon + 1).Trim());
+        var sb = new StringBuilder();
+        foreach (var part in s.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            bool newCookie = eq > 0 && part.Substring(0, eq).All(ch => (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.');
+            if (newCookie && sb.Length > 0 && sb[sb.Length - 1] != ';') sb.Append(';');
+            if (sb.Length > 0 && sb[sb.Length - 1] == ';') sb.Append(' ');
+            sb.Append(part);
+        }
+        return sb.ToString();
+    }
+    private static string Unquote(string s)
+    {
+        if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"') return s.Substring(1, s.Length - 2).Trim();
+        return s;
     }
 }

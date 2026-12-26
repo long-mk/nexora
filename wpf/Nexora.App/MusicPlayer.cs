@@ -85,6 +85,9 @@ public static class MusicPlayer
     public static List<YtmSong> YtResults { get; private set; } = new();
     public static int YtIndex { get; private set; } = -1;
     public static bool UsingYouTube { get; private set; }
+    /// True when the current YouTube queue is an auto-generated radio (RDAMVM) → extend instead of stopping at the end.
+    public static bool IsRadio { get; private set; }
+    public static string? CurrentVideoId => YtCurrent?.VideoId;
     public static YtmSong? YtCurrent => (YtIndex >= 0 && YtIndex < YtResults.Count) ? YtResults[YtIndex] : null;
 
     private static readonly string[] Ext = { ".mp3", ".wav", ".m4a", ".flac", ".wma", ".aac", ".ogg" };
@@ -401,7 +404,12 @@ public static class MusicPlayer
         {
             if (YtResults.Count == 0) return;
             // Auto-advance with repeat OFF and no shuffle → stop at the last track (don't loop the list).
-            if (auto && Repeat == RepeatMode.Off && !Shuffle && YtIndex >= YtResults.Count - 1) { Stop(); return; }
+            if (auto && Repeat == RepeatMode.Off && !Shuffle && YtIndex >= YtResults.Count - 1)
+            {
+                // A radio runs forever: fetch more from the current seed instead of stopping.
+                if (IsRadio) { _ = ExtendRadioAsync(); return; }
+                Stop(); return;
+            }
             if (Shuffle && YtResults.Count > 1) { int n; do { n = _rng.Next(YtResults.Count); } while (n == YtIndex); PlayYt(n); }
             else PlayYt((YtIndex + 1 + YtResults.Count) % YtResults.Count);
             return;
@@ -445,7 +453,7 @@ public static class MusicPlayer
     }
 
     /// Replace the YouTube queue with fresh search results and start from the top.
-    public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; }
+    public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; IsRadio = false; }
 
     // ---- real queue: append / remove / reorder the play queue ----
     public static void Enqueue(YtmSong song) { YtResults.Add(song); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; Raise(); }
@@ -479,6 +487,31 @@ public static class MusicPlayer
 
     /// Set a queue from a list of songs and immediately play one of them.
     public static void PlaySongs(List<YtmSong> songs, int index) { SetYouTubeResults(songs); if (index >= 0 && index < songs.Count) PlayYt(index); }
+
+    /// Start a YouTube Music radio (autoplay mix) seeded from a song and play it.
+    public static async void PlayRadio(string videoId)
+    {
+        if (string.IsNullOrEmpty(videoId)) return;
+        var songs = await YtmClient.StartRadioAsync(videoId, 50);
+        if (songs.Count == 0) { Fail("Không mở được đài radio cho bài này."); return; }
+        SetYouTubeResults(songs);
+        IsRadio = true;
+        PlayYt(0);
+    }
+
+    // Fetch more radio tracks from the current seed and append them (radio never runs dry).
+    private static async Task ExtendRadioAsync()
+    {
+        var seed = CurrentVideoId;
+        if (string.IsNullOrEmpty(seed)) { Stop(); return; }
+        var more = await YtmClient.StartRadioAsync(seed, 40);
+        var have = new HashSet<string>();
+        foreach (var s in YtResults) if (!string.IsNullOrEmpty(s.VideoId)) have.Add(s.VideoId);
+        int added = 0;
+        foreach (var s in more) if (!string.IsNullOrEmpty(s.VideoId) && have.Add(s.VideoId)) { YtResults.Add(s); added++; }
+        if (added == 0) { Stop(); return; }
+        PlayYt(YtIndex + 1);
+    }
 
     /// Restore the last-played index (from app_flags) after a folder scan, without auto-playing.
     public static void RestoreResume()

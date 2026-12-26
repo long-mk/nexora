@@ -43,6 +43,13 @@ public partial class App : Application
         // Load the saved YouTube Music session up front so the pill reflects "logged in" immediately
         // (previously it was only loaded when the Dashboard opened → pill wrongly showed the login button).
         YtmClient.Session ??= YtmSession.Load();
+        // Restore the persisted InnerTube visitorData so the FIRST player request after a cold start is
+        // already attested (fixes "silent / LOGIN_REQUIRED right after reopening" without touching home).
+        YtmClient.RestoreVisitor(Settings.Str("ytm_visitor"));
+        // Restore + refresh the live WEB_REMIX client version so home/search sit in the same personalization
+        // bucket as the web (a stale pinned version yields a different, sparser feed). Fire-and-forget.
+        YtmClient.RestoreClientVersion(Settings.Str("ytm_clientver"));
+        _ = System.Threading.Tasks.Task.Run(async () => { try { await YtmClient.RefreshClientVersionAsync(); } catch { } });
 
         Island = new IslandWindow();
         Island.Show();
