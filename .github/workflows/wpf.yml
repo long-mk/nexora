@@ -42,26 +42,55 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      # Bundle the in-process FFmpeg decoder. Pinned to an LGPL shared build whose library sonames
-      # (avcodec-63 / avformat-63 / avutil-61 / swresample-7) match FFmpeg.AutoGen 9.0.1. LGPL → no GPL
-      # contamination. Without these the app falls back to a less reliable Media Foundation decoder.
-      - name: Fetch FFmpeg shared DLLs (LGPL, in-process decoder)
+      # Build a MINIMAL LGPL ffmpeg (AAC + MP4/MP3 + HTTPS only) instead of the full BtbN build.
+      # Same source commit as the previous BtbN pin (2e805fa820) so sonames stay avcodec-63 /
+      # avformat-63 / avutil-61 / swresample-7 → matches FFmpeg.AutoGen 9.0.1. Drops avcodec ~90MB → ~10-15MB.
+      - name: Install MSYS2 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            base-devel
+            mingw-w64-x86_64-gcc
+            nasm
+            diffutils
+
+      - name: Build minimal FFmpeg (LGPL)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --quiet https://git.ffmpeg.org/ffmpeg.git ffsrc
+          cd ffsrc
+          git checkout --quiet 2e805fa820
+          ./configure \
+            --prefix="$RUNNER_TEMP/ffout" \
+            --enable-shared --disable-static \
+            --disable-everything \
+            --enable-avformat --enable-avcodec --enable-avutil --enable-swresample \
+            --enable-demuxer='mov,mp3,adts,concat' \
+            --enable-decoder='aac,mp3,mp3float,mp3adu,mp3mf,pcm_s16le,pcm_s32le,pcm_f32le' \
+            --enable-parser='aac,aac_latm,mpegaudio' \
+            --enable-protocol='file,http,https,tcp,tls' \
+            --enable-schannel \
+            --enable-small --disable-debug --disable-doc --disable-programs
+          make -j2
+          make install
+          ls -la "$RUNNER_TEMP/ffout/bin"
+
+      - name: Copy minimal FFmpeg DLLs to ffbin
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-24-14-01/ffmpeg-N-130659-g2e805fa820-win64-lgpl-shared.zip'
-          $tmp = Join-Path $env:RUNNER_TEMP 'ff'
-          $zip = Join-Path $tmp 'ff.zip'
-          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-          Invoke-WebRequest -Uri $url -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath $tmp -Force
-          $bin = (Get-ChildItem -Path $tmp -Recurse -Filter 'avcodec-*.dll' | Select-Object -First 1).DirectoryName
+          $bin = Join-Path $env:RUNNER_TEMP 'ffout/bin'
           $dst = 'wpf/Nexora.App/ffbin'
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
           foreach ($p in @('avcodec-*.dll','avformat-*.dll','avutil-*.dll','swresample-*.dll')) {
             Copy-Item -Path (Join-Path $bin $p) -Destination $dst -Force
           }
-          Get-ChildItem $dst | Select-Object -ExpandProperty Name | ForEach-Object { Write-Host ("ffbin: " + $_) }
+          Get-ChildItem $dst | ForEach-Object { Write-Host ("ffbin: " + $_.Name + " " + [math]::Round($_.Length/1MB,1) + "MB") }
 
       - name: Publish self-contained app
         run: >
