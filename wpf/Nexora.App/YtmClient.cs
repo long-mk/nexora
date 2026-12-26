@@ -30,8 +30,8 @@ public sealed record YtmHome(List<YtmChip> Chips, List<YtmShelf> Shelves, List<Y
 public sealed record YtmCard(string Title, string Subtitle, string VideoId, string BrowseId, string Params, string ThumbUrl);
 /// A titled, horizontally-scrollable row of cards (mirrors a YouTube Music home shelf).
 public sealed record YtmRow(string Title, List<YtmCard> Cards, string Token = "");
-/// Ordered home feed: mood chips + shelves rendered as rows.
-public sealed record YtmHome3(List<YtmChip> Chips, List<YtmRow> Rows);
+/// Ordered home feed: mood chips + shelves rendered as rows. MoreToken = page-level continuation for "Xem thêm".
+public sealed record YtmHome3(List<YtmChip> Chips, List<YtmRow> Rows, string MoreToken = "");
 
 /// Minimal YouTube Music client: search + plain audio-stream resolution + artwork.
 /// Behaviour mirrors the public InnerTube API (as documented/observed); no GPL code copied.
@@ -348,7 +348,32 @@ public static class YtmClient
             catch { break; }
         }
 
-        return new YtmHome3(chips, rows);
+        return new YtmHome3(chips, rows, cont ?? "");
+    }
+
+    // Fetch the next page(s) of the home feed via the page-level continuation ("Xem thêm"). Returns new rows + next token.
+    public static async Task<(List<YtmRow> Rows, string Next)> HomeMoreAsync(string token, CancellationToken ct = default)
+    {
+        const string BrowseUrl = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+        var rows = new List<YtmRow>();
+        if (string.IsNullOrEmpty(token)) return (rows, "");
+        var seen = new HashSet<string>();
+        string next = token;
+        int rounds = 0;
+        while (!string.IsNullOrEmpty(next) && rows.Count < 8 && rounds++ < 3 && !ct.IsCancellationRequested)
+        {
+            var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["continuation"] = next };
+            try
+            {
+                using var doc = await PostJsonAsync(BrowseUrl, body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+                int before = rows.Count;
+                CollectRows(doc.RootElement, rows, seen);
+                next = HomeContinuationToken(doc.RootElement) ?? "";
+                if (rows.Count == before) break;
+            }
+            catch { break; }
+        }
+        return (rows, next);
     }
 
     // Flatten a browse/home response's shelves into titled card rows (shared by Home + Artist pages).
@@ -387,6 +412,10 @@ public static class YtmClient
                 foreach (var item in arr2.EnumerateArray())
                     if (item.TryGetProperty("continuationItemRenderer", out var cir)) { var t = CirToken(cir); if (t != null) return t; }
         }
+
+        // Fallback: home/many feeds put the page token under nextContinuationData.continuation (not continuationCommand.token).
+        foreach (var ncd2 in FindAll(root, "nextContinuationData"))
+            if (ncd2.TryGetProperty("continuation", out var c2) && c2.ValueKind == JsonValueKind.String) return c2.GetString();
         return null;
     }
 
@@ -395,6 +424,8 @@ public static class YtmClient
         if (cir.TryGetProperty("continuationEndpoint", out var ep) && ep.TryGetProperty("continuationCommand", out var cc)
             && cc.TryGetProperty("token", out var tk) && tk.ValueKind == JsonValueKind.String) return tk.GetString();
         if (cir.TryGetProperty("continuationCommand", out var cc2) && cc2.TryGetProperty("token", out var tk2) && tk2.ValueKind == JsonValueKind.String) return tk2.GetString();
+        if (cir.TryGetProperty("continuationEndpoint", out var ep2) && ep2.TryGetProperty("nextContinuationData", out var n1) && n1.TryGetProperty("continuation", out var c1) && c1.ValueKind == JsonValueKind.String) return c1.GetString();
+        if (cir.TryGetProperty("nextContinuationData", out var n2) && n2.TryGetProperty("continuation", out var c3) && c3.ValueKind == JsonValueKind.String) return c3.GetString();
         return null;
     }
 

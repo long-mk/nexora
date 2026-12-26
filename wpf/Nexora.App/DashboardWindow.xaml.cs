@@ -1034,6 +1034,9 @@ public partial class DashboardWindow : Window
 
             if (home.Rows.Count == 0 && home.Chips.Count == 0) HomePanel.Children.Add(EmptyState());
 
+            // "Xem thêm" at the bottom of Home — loads the next page(s) via the page-level continuation.
+            AddHomeMore(home.MoreToken);
+
             SetStatus(home.Rows.Count > 0 ? "Trang chủ" : "Trang chủ trống");
             RefreshAvatar(); // avatar is captured during the home fetch
 
@@ -1050,7 +1053,7 @@ public partial class DashboardWindow : Window
                         await Dispatcher.BeginInvoke(() =>
                         {
                             if (seq != _homeSeq || HomePanel is null) return;
-                            foreach (var r in extras) if (existing.Add(r.Title)) HomePanel.Children.Add(BuildShelfRow(r));
+                            foreach (var r in extras) if (existing.Add(r.Title)) InsertBeforeMore(BuildShelfRow(r));
                         });
                     }
                     catch { }
@@ -1058,6 +1061,40 @@ public partial class DashboardWindow : Window
             }
         }
         catch { SetStatus("Không tải được trang chủ"); if (HomePanel != null) { HomePanel.Children.Clear(); HomePanel.Children.Add(EmptyState("Không tải được gợi ý", "Kiểm tra mạng hoặc thử Làm mới.")); } }
+    }
+
+    private string _homeMoreToken = "";
+    private Button? _homeMoreBtn;
+
+    // Insert a shelf/row above the "Xem thêm" button so the button always stays at the very bottom.
+    private void InsertBeforeMore(UIElement el)
+    {
+        if (_homeMoreBtn is not null && HomePanel.Children.Contains(_homeMoreBtn))
+            HomePanel.Children.Insert(HomePanel.Children.IndexOf(_homeMoreBtn), el);
+        else HomePanel.Children.Add(el);
+    }
+
+    private void AddHomeMore(string token)
+    {
+        _homeMoreToken = token ?? "";
+        _homeMoreBtn = null;
+        if (string.IsNullOrEmpty(_homeMoreToken)) return;
+        var b = new Button { Content = "Xem thêm", Style = (Style)Application.Current.Resources["GhostBtn"], HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 24), MinWidth = 160 };
+        b.Click += async (_, _) =>
+        {
+            if (b.Content as string != "Xem thêm") return;
+            b.IsEnabled = false; b.Content = "Đang tải…";
+            var (rows, next) = await YtmClient.HomeMoreAsync(_homeMoreToken);
+            if (HomePanel is null) return;
+            foreach (var r in rows) InsertBeforeMore(BuildShelfRow(r));
+            _homeMoreToken = next;
+            if (rows.Count == 0 || string.IsNullOrEmpty(next)) { HomePanel.Children.Remove(b); _homeMoreBtn = null; }
+            else { b.Content = "Xem thêm"; b.IsEnabled = true; }
+            SetStatus(rows.Count > 0 ? $"Đã thêm {rows.Count} kệ" : "Không còn gì thêm");
+        };
+        PressFx(b);
+        _homeMoreBtn = b;
+        HomePanel.Children.Add(b);
     }
 
     private int _homeSeq;
