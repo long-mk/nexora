@@ -839,7 +839,7 @@ public static class YtmClient
     /// Bounded concurrency + small cache so fast scrolling doesn't saturate the network or stutter.
     private static readonly System.Threading.SemaphoreSlim ArtGate = new(4, 4);
     // Bounded FIFO art cache so long sessions don't grow RAM without limit (each bitmap ~176px).
-    private const int ArtCacheCap = 400;
+    private const int ArtCacheCap = 200;
     private static readonly System.Collections.Generic.Dictionary<string, BitmapSource?> ArtCache = new();
     private static readonly System.Collections.Generic.Queue<string> ArtOrder = new();
     private static readonly object ArtLock = new();
@@ -868,7 +868,7 @@ public static class YtmClient
             {
                 var img = new BitmapImage();
                 img.BeginInit();
-                img.DecodePixelWidth = 176;
+                img.DecodePixelWidth = 150; // cards display ~164px; 150 is visually identical but ~27% less RAM per cached bitmap
                 img.CacheOption = BitmapCacheOption.OnLoad;
                 img.StreamSource = new System.IO.MemoryStream(bytes);
                 img.EndInit();
