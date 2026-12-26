@@ -23,6 +23,7 @@ public static class MusicPlayer
     private static void Fail(string msg)
     {
         LastError = msg;
+        AppLog.Log("MusicPlayer.Fail: " + msg);
         var d = System.Windows.Application.Current?.Dispatcher;
         if (d is null || d.CheckAccess()) Failed?.Invoke(msg); else d.BeginInvoke(() => Failed?.Invoke(msg));
     }

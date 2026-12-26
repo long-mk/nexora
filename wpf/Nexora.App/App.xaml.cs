@@ -33,6 +33,14 @@ public partial class App : Application
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexoraWpf");
         Directory.CreateDirectory(dir);
         DbPath = Path.Combine(dir, "nexora.db");
+
+        // Runtime error capture: record anything that would otherwise crash silently or be swallowed, so
+        // real-use failures are readable afterwards. Non-fatal → log and keep running where possible.
+        AppDomain.CurrentDomain.UnhandledException += (_, a) => AppLog.Error("AppDomain", a.ExceptionObject as Exception);
+        DispatcherUnhandledException += (_, a) => { AppLog.Error("Dispatcher", a.Exception); a.Handled = true; };
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, a) => { AppLog.Error("Task", a.Exception); a.SetObserved(); };
+        AppLog.Log($"--- startup v (pid {System.Diagnostics.Process.GetCurrentProcess().Id}) ---");
+
         CoreNative.Init(DbPath);
 
         PreferIntegratedGpu(); // portable perf: on Optimus/hybrid laptops, prefer the GPU driving the display so WPF presents at native refresh (not capped by dGPU→panel copy). Applies from the next launch.

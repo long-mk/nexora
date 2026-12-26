@@ -905,6 +905,7 @@ public static class YtmClient
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { last = ex; await Backoff(i, ct); }
         }
+        AppLog.Error("PostJsonAsync " + url.Split('?')[0], last);
         throw last ?? new HttpRequestException("request failed");
     }
     private static async Task Backoff(int attempt, CancellationToken ct)

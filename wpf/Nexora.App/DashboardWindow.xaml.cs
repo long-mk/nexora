@@ -1175,6 +1175,7 @@ public partial class DashboardWindow : Window
         DetailPanel.Children.Clear();
         SetStatus($"Đang mở “{fallbackName}”…");
         var artist = await YtmClient.ArtistPageAsync(browseId);
+        AppLog.Log($"artist {browseId} -> name='{artist?.Name}' rows={artist?.Rows.Count ?? -1}");
         if (artist is null) { DetailPanel.Children.Add(EmptyState("Trống", "Không mở được trang nghệ sĩ.")); SetStatus("Không mở được"); return; }
         DetailPanel.Children.Add(BuildDetailHeader(artist.Name, artist.Subtitle, artist.ThumbUrl, null, null));
         foreach (var row in artist.Rows) DetailPanel.Children.Add(BuildShelfRow(row));
@@ -1187,6 +1188,7 @@ public partial class DashboardWindow : Window
         DetailPanel.Children.Clear();
         SetStatus($"Đang mở “{fallbackTitle}”…");
         var album = await YtmClient.AlbumPageAsync(browseId);
+        AppLog.Log($"album {browseId} -> title='{album?.Title}' songs={album?.Songs.Count ?? -1}");
         if (album is null || album.Songs.Count == 0) { DetailPanel.Children.Add(EmptyState("Trống", "Không có bài trong mục này.")); SetStatus("Trống"); return; }
         _allShown = album.Songs;
         var songs = album.Songs;
@@ -1388,8 +1390,9 @@ public partial class DashboardWindow : Window
             RenderSongs(host, results);
             SearchPanel.Children.Add(host);
             SetStatus(results.Count > 0 ? $"{results.Count} kết quả" : "Không tìm thấy");
+            AppLog.Log($"search '{q}' -> {results.Count} results");
         }
-        catch { SetStatus("Lỗi tìm kiếm (kiểm tra mạng)"); }
+        catch (Exception ex) { AppLog.Error("DoYtSearch", ex); SetStatus("Lỗi tìm kiếm (kiểm tra mạng)"); }
     }
 
     // A row of type filters above search results (Songs / Albums / Artists / Playlists) — Aeri's Filter set.
@@ -1420,6 +1423,7 @@ public partial class DashboardWindow : Window
         SearchPanel.Children.Clear();
         SearchPanel.Children.Add(BuildSearchChips(label));
         var cards = await YtmClient.SearchCardsAsync(_lastQuery, filter);
+        AppLog.Log($"filter '{label}' '{_lastQuery}' -> {cards.Count} cards");
         if (cards.Count == 0) { SearchPanel.Children.Add(EmptyState("Không tìm thấy " + label.ToLower(), "Thử từ khoá khác.")); SetStatus("Không tìm thấy"); return; }
         if (filter == YtmClient.SearchFilters.Songs)
         {
@@ -1483,6 +1487,7 @@ public partial class DashboardWindow : Window
         ShowPanel("library");
         SetStatus("Đang tải " + label + "…");
         var cards = await YtmClient.BrowseCardsAsync(browseId);
+        AppLog.Log($"library {browseId} -> {cards.Count} cards");
         LibraryResults.Children.Clear();
         _allShown.Clear();
         if (cards.Count == 0) { LibraryResults.Children.Add(EmptyState(label + " trống", "Bạn chưa có mục nào trong này.")); SetStatus(label + " trống"); return; }
