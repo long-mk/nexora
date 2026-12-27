@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -944,17 +945,50 @@ public static class YtmClient
         try { await Task.Delay(350 * (attempt + 1), ct).ConfigureAwait(false); } catch { }
     }
 
-    // Videos the user un-liked this session. YouTube requires botguard attestation for like/unlike via
-    // WEB_REMIX, so the server-side list can lag; we honour the user's action optimistically (hide on
-    // unlike, show again on re-like) so the app stays consistent with what they did.
+    // Local like/unlike DELTAS the user made, persisted to disk. The like/unlike API DOES apply server-side
+    // (verified via `next` likeStatus), but the aggregated "Yêu thích" browse list (FEmusic_liked_videos) is
+    // cached/eventually-consistent, so an item can linger there for a while after an unlike. We honour the
+    // user's action durably (across restarts) until the server list catches up: hide un-liked, show liked.
     private static readonly HashSet<string> _pendingUnlike = new();
+    private static readonly HashSet<string> _pendingLike = new();
+    private static bool _deltasLoaded;
+    private static string DeltaPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexoraWpf", "ytm_like_deltas.json");
+
+    private static void EnsureDeltasLoaded()
+    {
+        if (_deltasLoaded) return;
+        _deltasLoaded = true;
+        try
+        {
+            if (!File.Exists(DeltaPath)) return;
+            using var d = JsonDocument.Parse(File.ReadAllText(DeltaPath));
+            if (d.RootElement.TryGetProperty("unliked", out var u) && u.ValueKind == JsonValueKind.Array)
+                foreach (var e in u.EnumerateArray()) { var s = e.GetString(); if (!string.IsNullOrEmpty(s)) _pendingUnlike.Add(s!); }
+            if (d.RootElement.TryGetProperty("liked", out var l) && l.ValueKind == JsonValueKind.Array)
+                foreach (var e in l.EnumerateArray()) { var s = e.GetString(); if (!string.IsNullOrEmpty(s)) _pendingLike.Add(s!); }
+        }
+        catch { }
+    }
+
+    private static void SaveDeltas()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(DeltaPath)!);
+            var obj = new Dictionary<string, object> { ["unliked"] = _pendingUnlike.ToArray(), ["liked"] = _pendingLike.ToArray() };
+            File.WriteAllText(DeltaPath, JsonSerializer.Serialize(obj));
+        }
+        catch { }
+    }
 
     /// Liked songs (auth). Returns empty when signed out.
     public static async Task<List<YtmSong>> LikedAsync(CancellationToken ct = default)
     {
+        EnsureDeltasLoaded();
         var list = await BrowseSongsAsync("FEmusic_liked_videos", ct).ConfigureAwait(false);
-        // Drop the non-song control row ("Phát ngẫu nhiên tất cả" / shuffle-all) which has no videoId,
-        // plus any videos the user un-liked this session (attestation makes the server list lag).
+        // Drop the non-song control row ("Phát ngẫu nhiên tất cả") which has no videoId,
+        // plus any videos the user un-liked (persisted delta) that the cached server list still shows.
         list.RemoveAll(s => string.IsNullOrEmpty(s.VideoId) || _pendingUnlike.Contains(s.VideoId));
         return list;
     }
@@ -992,6 +1026,10 @@ public static class YtmClient
             var songs = await LikedAsync(ct).ConfigureAwait(false);
             _liked.Clear();
             foreach (var s in songs) if (!string.IsNullOrEmpty(s.VideoId)) _liked.Add(s.VideoId);
+            // Apply persisted deltas on top of the (possibly stale) cached browse list so the heart is right
+            // across restarts: liked-but-not-yet-in-browse shows liked; un-liked-but-still-in-browse shows un-liked.
+            foreach (var v in _pendingLike) _liked.Add(v);
+            foreach (var v in _pendingUnlike) _liked.Remove(v);
         }
         catch { /* keep whatever we had */ }
     }
@@ -1014,8 +1052,11 @@ public static class YtmClient
             var root = doc.RootElement;
             bool confirmed = !root.TryGetProperty("status", out var st) || st.ValueKind != JsonValueKind.String || (st.GetString() ?? "").Contains("SUCCEEDED");
             if (!confirmed) return false;
+            EnsureDeltasLoaded();
             MarkLiked(videoId, liked);
-            if (liked) _pendingUnlike.Remove(videoId); else _pendingUnlike.Add(videoId);
+            if (liked) { _pendingUnlike.Remove(videoId); _pendingLike.Add(videoId); }
+            else { _pendingLike.Remove(videoId); _pendingUnlike.Add(videoId); }
+            SaveDeltas();
             return true;
         }
         catch { return false; }
