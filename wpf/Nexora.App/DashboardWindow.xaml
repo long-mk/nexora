@@ -553,7 +553,6 @@
                             <TextBlock Text="ĐANG PHÁT" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                 <ToggleButton x:Name="NPLike" Content="&#xE735;" Style="{StaticResource IconToggle}" ToolTip="Yêu thích" Click="MLike_Click" Margin="0,0,4,0"/>
-                                <Button x:Name="NPRadioBtn" Content="&#xE995;" Style="{StaticResource IconT}" ToolTip="Đài radio từ bài này" Click="RadioFromCurrent_Click" Margin="0,0,4,0"/>
                                 <Button x:Name="KaraokeBtn" Content="&#xE7F3;" Style="{StaticResource IconT}" ToolTip="Karaoke toàn màn hình" Click="Karaoke_Click" Margin="0,0,4,0"/>
                                 <Button x:Name="SleepBtn" Content="&#xE916;" Style="{StaticResource IconT}" ToolTip="Hẹn giờ ngủ" Click="SleepBtn_Click"/>
                             </StackPanel>
@@ -586,12 +585,7 @@
                                     <Button Content="&#xE893;" Style="{StaticResource IconT}" Click="MNext" x:Name="NPNextBtn"/>
                                     <Button x:Name="NPRepeat" Content="&#xE8EE;" ToolTip="Lặp lại" Style="{StaticResource IconT}" Click="MRepeat_Click"/>
                                 </StackPanel>
-                                <ToggleButton x:Name="EqToggle" Content="EQ" Style="{StaticResource IconToggle}" HorizontalAlignment="Center" Margin="0,16,0,0" Checked="EqToggle_Chk" Unchecked="EqToggle_Chk" ToolTip="Bộ cân bằng 10 dải"/>
-                                <StackPanel x:Name="EqPanel" Visibility="Collapsed" Margin="0,12,0,0">
-                                    <CheckBox x:Name="NormChk" Content="Bình thường hoá âm lượng" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" Margin="0,0,0,10" Checked="Norm_Chk" Unchecked="Norm_Chk"/>
-                                    <WrapPanel x:Name="EqSliders" HorizontalAlignment="Center"/>
-                                    <WrapPanel x:Name="EqPresets" HorizontalAlignment="Center" Margin="0,10,0,0"/>
-                                </StackPanel>
+                                <CheckBox x:Name="NormChk" Content="Bình thường hoá âm lượng" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" Margin="0,14,0,0" Checked="Norm_Chk" Unchecked="Norm_Chk"/>
                                 <StackPanel x:Name="VizPanel" Orientation="Horizontal" HorizontalAlignment="Center" Height="56" VerticalAlignment="Bottom" Margin="0,10,0,0"/>
                             </StackPanel>
                             </ScrollViewer>

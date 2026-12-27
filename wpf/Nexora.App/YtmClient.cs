@@ -944,8 +944,20 @@ public static class YtmClient
         try { await Task.Delay(350 * (attempt + 1), ct).ConfigureAwait(false); } catch { }
     }
 
+    // Videos the user un-liked this session. YouTube requires botguard attestation for like/unlike via
+    // WEB_REMIX, so the server-side list can lag; we honour the user's action optimistically (hide on
+    // unlike, show again on re-like) so the app stays consistent with what they did.
+    private static readonly HashSet<string> _pendingUnlike = new();
+
     /// Liked songs (auth). Returns empty when signed out.
-    public static Task<List<YtmSong>> LikedAsync(CancellationToken ct = default) => BrowseSongsAsync("FEmusic_liked_videos", ct);
+    public static async Task<List<YtmSong>> LikedAsync(CancellationToken ct = default)
+    {
+        var list = await BrowseSongsAsync("FEmusic_liked_videos", ct).ConfigureAwait(false);
+        // Drop the non-song control row ("Phát ngẫu nhiên tất cả" / shuffle-all) which has no videoId,
+        // plus any videos the user un-liked this session (attestation makes the server list lag).
+        list.RemoveAll(s => string.IsNullOrEmpty(s.VideoId) || _pendingUnlike.Contains(s.VideoId));
+        return list;
+    }
 
     /// Listening history (auth). Returns empty when signed out.
     public static Task<List<YtmSong>> HistoryAsync(CancellationToken ct = default) => BrowseSongsAsync("FEmusic_history", ct);
@@ -960,7 +972,7 @@ public static class YtmClient
         foreach (var it in FindAll(doc.RootElement, "musicResponsiveListItemRenderer"))
         {
             var s = ParseItem(it);
-            if (s is not null) songs.Add(s);
+            if (s is not null && !string.IsNullOrEmpty(s.VideoId)) songs.Add(s);
         }
         return songs;
     }
@@ -998,13 +1010,47 @@ public static class YtmClient
         try
         {
             using var doc = await PostJsonAsync($"https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            // Aeri (write()): only treat as applied when YouTube confirms status SUCCEEDED; a bare 200 can be a silent reject.
+            var root = doc.RootElement;
+            bool confirmed = !root.TryGetProperty("status", out var st) || st.ValueKind != JsonValueKind.String || (st.GetString() ?? "").Contains("SUCCEEDED");
+            if (!confirmed) return false;
             MarkLiked(videoId, liked);
+            if (liked) _pendingUnlike.Remove(videoId); else _pendingUnlike.Add(videoId);
             return true;
         }
         catch { return false; }
     }
 
-    // ---- Phase 2: library (playlists / albums / artists) as card grids ----
+    /// Authoritative like state for one video via the `next` endpoint's likeStatus (Aeri's song_rating),
+    /// which is real-time and NOT subject to the FEmusic_liked_videos browse-list cache lag.
+    /// Returns true=liked, false=not, null=unknown/not-signed-in (caller keeps optimistic value).
+    public static async Task<bool?> GetLikeStatusAsync(string videoId, CancellationToken ct = default)
+    {
+        if (Session is not { HasAuth: true } || string.IsNullOrEmpty(videoId)) return null;
+        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["videoId"] = videoId, ["isAudioOnly"] = true };
+        try
+        {
+            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+            var r = doc.RootElement;
+            if (r.TryGetProperty("frameworkUpdates", out var fu) && fu.TryGetProperty("entityBatchUpdate", out var eb) && eb.TryGetProperty("mutations", out var muts))
+                foreach (var mm in muts.EnumerateArray())
+                    if (mm.TryGetProperty("payload", out var p) && p.TryGetProperty("likeStatusEntity", out var e)
+                        && e.TryGetProperty("likeStatus", out var ls) && ls.ValueKind == JsonValueKind.String)
+                        return ls.GetString() == "LIKE";
+            if (r.TryGetProperty("playerOverlays", out var po))
+                foreach (var el in Descendants(po))
+                    if (el.ValueKind == JsonValueKind.String) { var s = el.GetString(); if (s is "LIKE" or "DISLIKE" or "INDIFFERENT") return s == "LIKE"; }
+            return null;
+        }
+        catch { return null; }
+    }
+
+    private static IEnumerable<JsonElement> Descendants(JsonElement e)
+    {
+        yield return e;
+        if (e.ValueKind == JsonValueKind.Object) foreach (var p in e.EnumerateObject()) foreach (var x in Descendants(p.Value)) yield return x;
+        else if (e.ValueKind == JsonValueKind.Array) foreach (var it in e.EnumerateArray()) foreach (var x in Descendants(it)) yield return x;
+    }
     public static async Task<List<YtmCard>> BrowseCardsAsync(string browseId, CancellationToken ct = default)
     {
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
@@ -1103,70 +1149,6 @@ public static class YtmClient
             foreach (var r in runs.EnumerateArray())
                 if (r.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String) { var s = t.GetString()!.Trim(); if (s.Length > 0 && s != "•" && !TypeLabels.Contains(s)) texts.Add(s); }
         return texts;
-    }
-
-    // ---- Phase 2: radio / autoplay (Aeri: next with RDAMVM<videoId>) ----
-    public static async Task<List<YtmSong>> StartRadioAsync(string videoId, int limit = 50, CancellationToken ct = default)
-    {
-        const string NextUrl = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
-        var songs = new List<YtmSong>();
-        if (string.IsNullOrEmpty(videoId)) return songs;
-        var body = new Dictionary<string, object>
-        {
-            ["context"] = WebRemixContext(),
-            ["playlistId"] = "RDAMVM" + videoId,
-            ["params"] = "wAEB8gECeAE%3D",
-            ["enablePersistentPlaylistPanel"] = true,
-            ["isAudioOnly"] = true,
-            ["tunerSettingValue"] = "AUTOMIX_SETTING_NORMAL",
-        };
-        try
-        {
-            using var doc = await PostJsonAsync(NextUrl, body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
-            ParseRadioPanel(doc.RootElement, songs);
-            string? token = ContinuationToken(doc.RootElement);
-            int guard = 0;
-            while (songs.Count < limit && !string.IsNullOrEmpty(token) && guard++ < 5 && !ct.IsCancellationRequested)
-            {
-                var cb = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["continuation"] = token!, ["enablePersistentPlaylistPanel"] = true, ["isAudioOnly"] = true };
-                try
-                {
-                    using var cdoc = await PostJsonAsync(NextUrl, cb, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
-                    int before = songs.Count;
-                    ParseRadioPanel(cdoc.RootElement, songs);
-                    token = ContinuationToken(cdoc.RootElement);
-                    if (songs.Count == before) break;
-                }
-                catch { break; }
-            }
-        }
-        catch { }
-        return songs;
-    }
-
-    private static void ParseRadioPanel(JsonElement root, List<YtmSong> into)
-    {
-        var seen = new HashSet<string>();
-        foreach (var s in into) if (!string.IsNullOrEmpty(s.VideoId)) seen.Add(s.VideoId);
-        foreach (var el in FindAll(root, "playlistPanelVideoRenderer"))
-        {
-            var vid = FirstString(el, "videoId");
-            if (string.IsNullOrEmpty(vid) || !seen.Add(vid)) continue;
-            string title = PanelText(el, "title");
-            string artist = PanelText(el, "longBylineText");
-            if (string.IsNullOrEmpty(artist)) artist = PanelText(el, "shortBylineText");
-            string dur = PanelText(el, "lengthText");
-            into.Add(new YtmSong(vid, title, artist, "", dur, UpgradeThumb(FirstThumb(el), vid)));
-        }
-    }
-
-    // A panel item's text field, which is either { simpleText } or { runs[] }.
-    private static string PanelText(JsonElement el, string prop)
-    {
-        if (!el.TryGetProperty(prop, out var p) || p.ValueKind != JsonValueKind.Object) return "";
-        if (p.TryGetProperty("simpleText", out var st) && st.ValueKind == JsonValueKind.String) return st.GetString() ?? "";
-        if (p.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array) return ConcatRuns(runs);
-        return "";
     }
 
     // ---- Phase 3: filtered search (Aeri Filter::params) + save queue as playlist ----

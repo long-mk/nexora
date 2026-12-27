@@ -28,7 +28,7 @@ public partial class DashboardWindow : Window
     public DashboardWindow()
     {
         InitializeComponent();
-        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, EqToggle, KaraokeBtn, ImmersiveBtn })
+        foreach (var btn in new FrameworkElement[] { MExpandBtn, MPrevBtn, MPlayBtn, MNextBtn, MShuffle, MRepeat, NPPrevBtn, NPPlayBtn, NPNextBtn, NPShuffle, NPRepeat, SleepBtn, KaraokeBtn, ImmersiveBtn })
             PressFx(btn, 0.9);
         UpdateRepeatUI();
         for (int h = 0; h < 24; h++) ReminderTime.Items.Add($"{h:00}:00");
@@ -53,6 +53,7 @@ public partial class DashboardWindow : Window
             UpdateLoginBtn();
             UpdateYtAccountUi();
             _likedRequested = false; // new account → reload the liked set on next YouTube play
+            _heartQueriedFor = "";   // re-sync the heart from next for the new account
             if (_page == "music") { _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); }
         });
     }
@@ -977,9 +978,6 @@ public partial class DashboardWindow : Window
         var miQ = new MenuItem { Header = "Thêm vào hàng đợi" };
         miQ.Click += (_, _) => { MusicPlayer.Enqueue(s); SetStatus($"Đã thêm vào hàng đợi · {s.Title}"); };
         cm.Items.Add(miPlay); cm.Items.Add(miQ);
-        var miRadio = new MenuItem { Header = "Bắt đầu đài radio" };
-        miRadio.Click += (_, _) => StartRadioFor(s);
-        cm.Items.Add(new Separator()); cm.Items.Add(miRadio);
         card.ContextMenu = cm;
         return card;
     }
@@ -1332,8 +1330,7 @@ public partial class DashboardWindow : Window
         row.MouseLeftButtonUp += (_, _) => PlayShown(s);
         var rcm = new ContextMenu();
         var rPlay = new MenuItem { Header = "Phát ngay" }; rPlay.Click += (_, _) => PlayShown(s);
-        var rRadio = new MenuItem { Header = "Bắt đầu đài radio" }; rRadio.Click += (_, _) => StartRadioFor(s);
-        rcm.Items.Add(rPlay); rcm.Items.Add(rRadio);
+        rcm.Items.Add(rPlay);
         row.ContextMenu = rcm;
         return row;
     }
@@ -1550,7 +1547,7 @@ public partial class DashboardWindow : Window
         bool ok = await YtmClient.SetLikedAsync(vid!, nowLiked);
         if (btn is not null) btn.IsEnabled = true;
         if (!ok) { YtmClient.MarkLiked(vid!, !nowLiked); SetLikeButtons(!nowLiked); SetStatus("Không lưu được (thử lại)"); }
-        else SetStatus(nowLiked ? "Đã thích" : "Đã bỏ thích");
+        else { _heartQueriedFor = vid; SetStatus(nowLiked ? "Đã thích" : "Đã bỏ thích"); } // don't let the next-sync override our own action
     }
     private void SetLikeButtons(bool liked)
     {
@@ -1559,7 +1556,21 @@ public partial class DashboardWindow : Window
         if (NPLike is not null) NPLike.IsChecked = liked;
         _likeGuard = false;
     }
+    // Re-sync the heart from the authoritative `next` likeStatus once per song, so it survives reloads
+    // even when the FEmusic_liked_videos browse list lags (Aeri reads next for the same reason).
+    private void EnsureHeartSync(string vid)
+    {
+        if (string.IsNullOrEmpty(vid) || vid == _heartQueriedFor) return;
+        _heartQueriedFor = vid;
+        _ = Task.Run(async () =>
+        {
+            var st = await YtmClient.GetLikeStatusAsync(vid);
+            if (st.HasValue && vid == MusicPlayer.CurrentVideoId)
+                Dispatcher.BeginInvoke(() => { YtmClient.MarkLiked(vid, st.Value); SetLikeButtons(st.Value); });
+        });
+    }
     private bool _likedRequested;
+    private string _heartQueriedFor = "";   // videoId we've already re-synced from the authoritative next likeStatus
     private void EnsureLikedLoaded()
     {
         if (_likedRequested || YtmClient.Session is not { HasAuth: true }) return;
@@ -1569,21 +1580,6 @@ public partial class DashboardWindow : Window
             await YtmClient.LoadLikedSetAsync();
             await Dispatcher.BeginInvoke(() => SetLikeButtons(YtmClient.IsKnownLiked(MusicPlayer.CurrentVideoId)));
         });
-    }
-
-    // ---- radio / autoplay ----
-    private void RadioFromCurrent_Click(object sender, RoutedEventArgs e)
-    {
-        var vid = MusicPlayer.CurrentVideoId;
-        if (string.IsNullOrEmpty(vid)) { SetStatus("Chưa phát bài nào"); return; }
-        SetStatus("Đang mở đài radio…");
-        MusicPlayer.PlayRadio(vid!);
-    }
-    private void StartRadioFor(YtmSong s)
-    {
-        if (string.IsNullOrEmpty(s.VideoId)) { SetStatus("Bài này không mở được radio"); return; }
-        SetStatus("Đang mở đài radio…");
-        MusicPlayer.PlayRadio(s.VideoId);
     }
 
     private void UpdateLoginBtn()
@@ -1861,6 +1857,7 @@ public partial class DashboardWindow : Window
             {
                 EnsureLikedLoaded();
                 SetLikeButtons(YtmClient.IsKnownLiked(MusicPlayer.CurrentVideoId));
+                EnsureHeartSync(MusicPlayer.CurrentVideoId);
             }
             else SetLikeButtons(false);
             var art = MusicPlayer.Art;
@@ -1890,7 +1887,7 @@ public partial class DashboardWindow : Window
 
     // ---- Karaoke (full-screen, letter-by-letter wave + glow; behaviour re-implemented, not copied from Aeri) ----
     private sealed class KLetter { public TextBlock Tb = null!; public TranslateTransform Tt = null!; public SolidColorBrush Brush = null!; public double Time; public double Amt; }
-    private sealed class KLine { public FrameworkElement Panel = null!; public TranslateTransform Slide = null!; public ScaleTransform Scale = null!; public double Start, End; public readonly List<KLetter> Letters = new(); public bool GlowOn; }
+    private sealed class KLine { public FrameworkElement Panel = null!; public TranslateTransform Slide = null!; public ScaleTransform Scale = null!; public double Start, End; public readonly List<KLetter> Letters = new(); public bool GlowOn; public bool WordSynced; }
     private readonly List<KLine> _kLines = new();
     private bool _kHooked; private DateTime _kLast;
     private int _kActiveIdx = -1;
@@ -1980,23 +1977,55 @@ public partial class DashboardWindow : Window
             };
             kl.Slide = slide; kl.Scale = scale; kl.Panel = row;
             var text = lines[i].Text ?? "";
+            var wsrc = lines[i].Words;
+            bool wordLevel = wsrc is { Length: > 0 };
+            kl.WordSynced = wordLevel;
             int totalChars = 0; foreach (var ch in text) if (!char.IsWhiteSpace(ch)) totalChars++; if (totalChars == 0) totalChars = 1;
             int seen = 0;
-            foreach (var word in text.Split(' '))
+            if (wordLevel)
             {
-                if (word.Length == 0) continue;
-                var wPanel = new StackPanel { Orientation = Orientation.Horizontal };
-                foreach (var ch in word)
+                // Exact per-word timing from the source: spread each word's letters across its real window.
+                foreach (var w in wsrc!)
                 {
-                    double lt = start + (seen + 0.5) / totalChars * span; seen++;
-                    var tt = new TranslateTransform(0, 0);
-                    var br = new SolidColorBrush(muted.Color); // per-letter brush mutated each frame for a smooth sweep
-                    var tb = new TextBlock { Text = ch.ToString(), FontSize = 44, FontWeight = FontWeights.Bold, Foreground = br, Opacity = 0.6, RenderTransform = tt };
-                    wPanel.Children.Add(tb);
-                    kl.Letters.Add(new KLetter { Tb = tb, Tt = tt, Brush = br, Time = lt, Amt = 0 });
+                    if (string.IsNullOrEmpty(w.Text)) continue;
+                    int wl = 0; foreach (var ch in w.Text) if (!char.IsWhiteSpace(ch)) wl++; if (wl == 0) wl = 1;
+                    double wspan = Math.Max(0.05, w.EndSec - w.StartSec);
+                    var wPanel = new StackPanel { Orientation = Orientation.Horizontal };
+                    int ci = 0;
+                    foreach (var ch in w.Text)
+                    {
+                        if (char.IsWhiteSpace(ch)) continue;
+                        double lt = w.StartSec + (ci + 0.5) / wl * wspan; ci++;
+                        var tt = new TranslateTransform(0, 0);
+                        var br = new SolidColorBrush(muted.Color);
+                        var tb = new TextBlock { Text = ch.ToString(), FontSize = 44, FontWeight = FontWeights.Bold, Foreground = br, Opacity = 0.6, RenderTransform = tt };
+                        wPanel.Children.Add(tb);
+                        kl.Letters.Add(new KLetter { Tb = tb, Tt = tt, Brush = br, Time = lt, Amt = 0 });
+                    }
+                    row.Children.Add(wPanel);
+                    row.Children.Add(new TextBlock { Text = " ", FontSize = 44, FontWeight = FontWeights.Bold });
                 }
-                row.Children.Add(wPanel);
-                row.Children.Add(new TextBlock { Text = " ", FontSize = 44, FontWeight = FontWeights.Bold });
+            }
+            else
+            {
+                // Line-level only (LRCLib): front-load letters into a realistic singing window.
+                double singDur = Math.Min(span, Math.Max(0.4, totalChars * 0.11));
+                foreach (var word in text.Split(' '))
+                {
+                    if (word.Length == 0) continue;
+                    var wPanel = new StackPanel { Orientation = Orientation.Horizontal };
+                    foreach (var ch in word)
+                    {
+                        double lt = start + (seen + 0.5) / totalChars * singDur; seen++;
+                        var tt = new TranslateTransform(0, 0);
+                        var br = new SolidColorBrush(muted.Color);
+                        var tb = new TextBlock { Text = ch.ToString(), FontSize = 44, FontWeight = FontWeights.Bold, Foreground = br, Opacity = 0.6, RenderTransform = tt };
+                        wPanel.Children.Add(tb);
+                        kl.Letters.Add(new KLetter { Tb = tb, Tt = tt, Brush = br, Time = lt, Amt = 0 });
+                    }
+                    row.Children.Add(wPanel);
+                    row.Children.Add(new TextBlock { Text = " ", FontSize = 44, FontWeight = FontWeights.Bold });
+                }
             }
             KaraokeLines.Children.Add(row);
             _kLines.Add(kl);
@@ -2045,11 +2074,13 @@ public partial class DashboardWindow : Window
         {
             var kl = _kLines[activeIdx];
             var ac = _kAccent!.Color; var mu = _kMuted!.Color;
-            const double fade = 0.30; // seconds for a letter to fully light
+            const double fade = 0.18;  // soft edge per letter (Aeri-style), not a hard snap
+            double p = kl.WordSynced ? pos : pos + 0.115;  // word-level: exact (no lead); line-level: small lead
             foreach (var L in kl.Letters)
             {
-                double amt = (pos - L.Time) / fade;
+                double amt = (p - L.Time) / fade;
                 amt = amt <= 0 ? 0 : (amt >= 1 ? 1 : amt);
+                amt = amt * amt * (3 - 2 * amt); // smoothstep → softer ease, less stiff
                 if (amt == L.Amt) continue; // unchanged since last frame
                 L.Amt = amt;
                 L.Brush.Color = LerpColor(mu, ac, amt);
@@ -2111,16 +2142,22 @@ public partial class DashboardWindow : Window
     private DateTime _lastViz;
     private void Viz_Render(object? sender, EventArgs e)
     {
-        if (NowPlaying.Visibility != Visibility.Visible || _vizBars.Count == 0) return;
-        var now = DateTime.UtcNow;
-        if ((now - _lastViz).TotalMilliseconds < 33) return; // ~30fps cap to keep CPU low & motion smooth
-        _lastViz = now;
-        var spec = MusicPlayer.GetSpectrum(_vizBars.Count);
-        for (int i = 0; i < _vizBars.Count; i++)
+        if (NowPlaying.Visibility != Visibility.Visible) return;
+        if (_vizBars.Count > 0)
         {
-            var st = (ScaleTransform)_vizBars[i].RenderTransform;
-            st.ScaleY = Math.Clamp(i < spec.Length ? spec[i] : 0.28, 0.28, 1.0);
+            var now = DateTime.UtcNow;
+            if ((now - _lastViz).TotalMilliseconds >= 33) // ~30fps cap to keep CPU low & motion smooth
+            {
+                _lastViz = now;
+                var spec = MusicPlayer.GetSpectrum(_vizBars.Count);
+                for (int i = 0; i < _vizBars.Count; i++)
+                {
+                    var st = (ScaleTransform)_vizBars[i].RenderTransform;
+                    st.ScaleY = Math.Clamp(i < spec.Length ? spec[i] : 0.28, 0.28, 1.0);
+                }
+            }
         }
+        LyricSweep(MusicPlayer.Position.TotalSeconds); // per-frame word sweep for the active line
     }
 
     // ---- sleep timer ----
@@ -2143,65 +2180,29 @@ public partial class DashboardWindow : Window
     private void NPSeek_Drag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) { _npSeekDragging = false; MusicPlayer.Seek(NPSeek.Value); }
     private void NPShuffle_Chk(object sender, RoutedEventArgs e) => MusicPlayer.Shuffle = NPShuffle.IsChecked == true;
 
-    // ---------------- 10-band EQ UI ----------------
-    private bool _eqBuilt;
-    private static readonly (string name, double[] g)[] EqPresetDefs =
-    {
-        ("Phẳng", new double[]{0,0,0,0,0,0,0,0,0,0}),
-        ("Bass", new double[]{8,7,5,2,0,0,0,0,0,0}),
-        ("Rõ", new double[]{-2,-1,0,1,3,4,4,3,1,0}),
-        ("Rock", new double[]{5,4,2,0,-1,-1,1,3,4,4}),
-        ("Ballad", new double[]{0,1,3,4,4,3,2,1,0,0}),
-    };
-    private void EqToggle_Chk(object sender, RoutedEventArgs e)
-    {
-        bool on = EqToggle.IsChecked == true;
-        MusicPlayer.EqEnabled = on;
-        if (on)
-        {
-            if (!_eqBuilt) BuildEqUi();
-            var tt = new TranslateTransform(0, -10); EqPanel.RenderTransform = tt;
-            EqPanel.Opacity = 0; EqPanel.Visibility = Visibility.Visible;
-            EqPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        }
-        else EqPanel.Visibility = Visibility.Collapsed;
-        NPArtBox.Visibility = on ? Visibility.Collapsed : Visibility.Visible; // free vertical space so all 10 bands + presets fit
-    }
-    private void BuildEqUi()
-    {
-        _eqBuilt = true;
-        var g = MusicPlayer.EqGains;
-        for (int i = 0; i < TenBandEqSampleProvider.Bands.Length; i++)
-        {
-            int band = i;
-            var col = new StackPanel { Width = 34, Margin = new Thickness(3, 0, 3, 0) };
-            var sl = new Slider { Orientation = Orientation.Vertical, Minimum = -12, Maximum = 12, Height = 78, Value = g[i], HorizontalAlignment = HorizontalAlignment.Center, IsDirectionReversed = true };
-            sl.ValueChanged += (_, ev) => MusicPlayer.SetEqGain(band, ev.NewValue);
-            col.Children.Add(sl);
-            double hz = TenBandEqSampleProvider.Bands[i];
-            string lbl = hz >= 1000 ? $"{hz / 1000:0.#}k" : $"{hz:0}";
-            col.Children.Add(new TextBlock { Text = lbl, FontSize = 10, Foreground = (Brush)FindResource("MutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) });
-            EqSliders.Children.Add(col);
-        }
-        foreach (var (name, vals) in EqPresetDefs)
-        {
-            var b = new Button { Content = name, Style = (Style)Application.Current.Resources["GhostBtn"], Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(10, 4, 10, 4) };
-            var v = vals;
-            b.Click += (_, _) =>
-            {
-                MusicPlayer.ApplyEqPreset(v);
-                int k = 0;
-                foreach (var child in EqSliders.Children)
-                    if (child is StackPanel sp && sp.Children[0] is Slider s2 && k < v.Length) s2.Value = v[k++];
-            };
-            EqPresets.Children.Add(b);
-        }
-    }
-
     private bool _npSeekDragging;
-    private sealed class NPLine { public TextBlock Tb = null!; public SolidColorBrush Brush = null!; public ScaleTransform Sc = null!; public TimeSpan Time; public bool Active; }
+    private sealed class NPWord { public TextBlock Tb = null!; public SolidColorBrush Brush = null!; public double Start, Dur; }
+    private sealed class NPLine { public WrapPanel Panel = null!; public ScaleTransform Sc = null!; public TimeSpan Time; public double Start, End; public readonly List<NPWord> Words = new(); public bool Active; public bool WordSynced; }
     private readonly List<NPLine> _lyricLines = new();
+
+    // Pro-rate a line's words across [start,end] by character count (spaces take no time) — the same
+    // approach Aeri/Better-Lyrics uses for line-synced sources, since LRC has no per-word timestamps.
+    private static List<(string text, double start, double dur)> BuildWordTimes(string text, double start, double end)
+    {
+        var ws = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var outp = new List<(string, double, double)>();
+        int total = 0; foreach (var w in ws) total += w.Length; if (total == 0) total = 1;
+        // Front-load the sweep into a realistic singing window (~0.11s/char) instead of stretching it across
+        // the whole gap to the next line — otherwise fast lines trail behind the singing in the silent tail.
+        double span = Math.Max(0.1, end - start), acc = 0;
+        double sing = Math.Min(span, Math.Max(0.4, total * 0.11));
+        foreach (var w in ws)
+        {
+            double s = start + sing * acc / total; acc += w.Length; double e = start + sing * acc / total;
+            outp.Add((w, s, Math.Max(0.05, e - s)));
+        }
+        return outp;
+    }
 
     private void UpdateNowPlaying()
     {
@@ -2227,23 +2228,35 @@ public partial class DashboardWindow : Window
             return;
         }
         var mutedC = ((SolidColorBrush)Application.Current.Resources["MutedBrush"]).Color;
-        foreach (var l in lines)
+        for (int i = 0; i < lines.Count; i++)
         {
+            var l = lines[i];
+            double start = l.Time.TotalSeconds;
+            double end = i + 1 < lines.Count ? lines[i + 1].Time.TotalSeconds : start + 5;
             var sc = new ScaleTransform(1, 1);
-            var br = new SolidColorBrush(mutedC);
-            var tb = new TextBlock
+            var panel = new WrapPanel
             {
-                Text = string.IsNullOrWhiteSpace(l.Text) ? "♪" : l.Text,
-                Foreground = br,
-                FontSize = 16, FontWeight = FontWeights.Normal, Opacity = 0.82,
-                Margin = new Thickness(0, 9, 0, 9), TextWrapping = TextWrapping.Wrap,
-                RenderTransformOrigin = new Point(0, 0.5), RenderTransform = sc,
-                Cursor = System.Windows.Input.Cursors.Hand,
+                Margin = new Thickness(0, 8, 0, 8), RenderTransformOrigin = new Point(0, 0.5), RenderTransform = sc,
+                Cursor = System.Windows.Input.Cursors.Hand, Opacity = 0.82,
             };
+            var np = new NPLine { Panel = panel, Sc = sc, Time = l.Time, Start = start, End = end, WordSynced = l.Words is { Length: > 0 } };
+            string txt = string.IsNullOrWhiteSpace(l.Text) ? "♪" : l.Text;
+            IEnumerable<(string wt, double wstart, double wdur)> wordTimes =
+                l.Words is { Length: > 0 }
+                    ? System.Linq.Enumerable.Select(l.Words, w => (w.Text.TrimEnd(), w.StartSec, Math.Max(0.05, w.EndSec - w.StartSec)))
+                    : BuildWordTimes(txt, start, end);
+            foreach (var (wt, wstart, wdur) in wordTimes)
+            {
+                var br = new SolidColorBrush(mutedC);
+                var tb = new TextBlock { Text = wt, FontSize = 16, FontWeight = FontWeights.Normal, Foreground = br };
+                panel.Children.Add(tb);
+                panel.Children.Add(new TextBlock { Text = " ", FontSize = 16 });
+                np.Words.Add(new NPWord { Tb = tb, Brush = br, Start = wstart, Dur = wdur });
+            }
             var t = l.Time;
-            tb.MouseLeftButtonUp += (_, _) => MusicPlayer.Seek(t.TotalSeconds);
-            _lyricLines.Add(new NPLine { Tb = tb, Brush = br, Sc = sc, Time = t, Active = false });
-            NPLyrics.Children.Add(tb);
+            panel.MouseLeftButtonUp += (_, _) => MusicPlayer.Seek(t.TotalSeconds);
+            _lyricLines.Add(np);
+            NPLyrics.Children.Add(panel);
         }
     }
 
@@ -2252,25 +2265,47 @@ public partial class DashboardWindow : Window
     {
         if (_lyricLines.Count == 0) return;
         int idx = MusicPlayer.CurrentLineIndex(pos);
-        if (idx == _lastLine) return;
-        _lastLine = idx;
+        if (idx != _lastLine)
+        {
+            _lastLine = idx;
+            var mutedC = ((SolidColorBrush)Application.Current.Resources["MutedBrush"]).Color;
+            for (int i = 0; i < _lyricLines.Count; i++)
+            {
+                var np = _lyricLines[i]; bool on = i == idx;
+                if (on == np.Active) continue;
+                np.Active = on;
+                if (!on) foreach (var w in np.Words) w.Brush.Color = mutedC; // non-active lines fully dim
+                np.Panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(on ? 1.0 : 0.82, TimeSpan.FromMilliseconds(260)));
+                np.Sc.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(on ? 1.03 : 1.0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                np.Sc.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(on ? 1.03 : 1.0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            }
+            if (idx >= 0 && idx < _lyricLines.Count)
+            {
+                var pn = _lyricLines[idx].Panel; pn.UpdateLayout();
+                double off = pn.TransformToVisual(NPLyrics).Transform(new Point(0, 0)).Y - NPLyricsScroll.ViewportHeight / 2 + pn.ActualHeight / 2;
+                SmoothScroll.Of(NPLyricsScroll, false).To(Math.Max(0, off), 200);
+            }
+        }
+        LyricSweep(pos.TotalSeconds);
+    }
+
+    // Spotify-style progressive reveal on the active line: each word fades dim→accent as the playhead
+    // reaches it. Aeri timing constants: ~115 ms lead, sweep over 1.6× the word duration, 10 % lead-in.
+    private void LyricSweep(double pos)
+    {
+        if (_lastLine < 0 || _lastLine >= _lyricLines.Count) return;
         var accentC = ((SolidColorBrush)Application.Current.Resources["AccentBrush"]).Color;
         var mutedC = ((SolidColorBrush)Application.Current.Resources["MutedBrush"]).Color;
-        for (int i = 0; i < _lyricLines.Count; i++)
+        bool ws = _lyricLines[_lastLine].WordSynced;
+        double p = ws ? pos : pos + 0.115; // word-level: exact timing (no lead); line-level: small lead to feel synced
+        foreach (var w in _lyricLines[_lastLine].Words)
         {
-            var np = _lyricLines[i]; bool on = i == idx;
-            if (on == np.Active) continue; // only animate lines whose state actually flips
-            np.Active = on;
-            np.Brush.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(on ? accentC : mutedC, TimeSpan.FromMilliseconds(260)));
-            np.Tb.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(on ? 1.0 : 0.82, TimeSpan.FromMilliseconds(260)));
-            np.Sc.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(on ? 1.05 : 1.0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-            np.Sc.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(on ? 1.05 : 1.0, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        }
-        if (idx >= 0 && idx < _lyricLines.Count)
-        {
-            var tb = _lyricLines[idx].Tb; tb.UpdateLayout();
-            double off = tb.TransformToVisual(NPLyrics).Transform(new Point(0, 0)).Y - NPLyricsScroll.ViewportHeight / 2 + tb.ActualHeight / 2;
-            SmoothScroll.Of(NPLyricsScroll, false).To(Math.Max(0, off), 200); // eased auto-scroll
+            double lead = ws ? 0 : w.Dur * 0.1;
+            double amt = (p - (w.Start - lead)) / (ws ? Math.Max(0.08, w.Dur) : Math.Max(0.12, w.Dur));
+            amt = amt <= 0 ? 0 : (amt >= 1 ? 1 : amt);
+            amt = amt * amt * (3 - 2 * amt); // smoothstep → soft ease-in/out, not a hard linear ramp
+            var c = LerpColor(mutedC, accentC, amt);
+            if (w.Brush.Color != c) w.Brush.Color = c;
         }
     }
 

@@ -67,9 +67,43 @@ public static class MusicPlayer
     public static string? CurrentPath => (Index >= 0 && Index < Playlist.Count) ? Playlist[Index] : null;
     public static string CurrentName => CurrentPath is null ? "" : Path.GetFileNameWithoutExtension(CurrentPath!);
 
-    public static TimeSpan Position => _ff is { } ff
-        ? TimeSpan.FromSeconds(ff.PlaySeconds)
-        : (_reader is { } r && r.WaveFormat.AverageBytesPerSecond > 0 ? TimeSpan.FromSeconds(r.Position / (double)r.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero);
+    // Smoothed playback position. The byte-based position (ff.PlaySeconds) only advances when WASAPI
+    // pulls a fill buffer — with a 300 ms buffer that is chunky and makes the karaoke sweep jump/look
+    // stiff. So we run a wall-clock anchored to the byte position and only re-anchor on state changes
+    // or when drift exceeds a threshold, giving continuous per-frame motion.
+    private static double _posSec;
+    private static DateTime _posUtc;
+    private static bool _posRun;
+
+    private static double RawByteSeconds() =>
+        _ff is { } ff ? ff.PlaySeconds
+        : (_reader is { } r && r.WaveFormat.AverageBytesPerSecond > 0 ? r.Position / (double)r.WaveFormat.AverageBytesPerSecond : 0);
+
+    private static void ReanchorPos() { _posSec = RawByteSeconds(); _posUtc = DateTime.UtcNow; _posRun = IsPlaying; }
+
+    // Called each timer tick: nudge the wall-clock back onto the byte position if they diverge.
+    private static void SyncPosDrift()
+    {
+        if (!(_posRun && IsPlaying)) return;
+        double wall = _posSec + (DateTime.UtcNow - _posUtc).TotalSeconds;
+        double byt = RawByteSeconds();
+        if (Math.Abs(wall - byt) > 0.4) { _posSec = byt; _posUtc = DateTime.UtcNow; }
+    }
+
+    public static TimeSpan Position
+    {
+        get
+        {
+            if (_posRun && IsPlaying)
+            {
+                double s = _posSec + (DateTime.UtcNow - _posUtc).TotalSeconds;
+                double d = Duration.TotalSeconds;
+                if (d > 0 && s > d) s = d;
+                return TimeSpan.FromSeconds(s);
+            }
+            return TimeSpan.FromSeconds(_posSec);
+        }
+    }
     public static TimeSpan Duration => _ff is { } ffd
         ? TimeSpan.FromSeconds(ffd.Duration)
         : (_reader is { } r2 && r2.Length > 0 && r2.WaveFormat.AverageBytesPerSecond > 0 ? TimeSpan.FromSeconds(r2.Length / (double)r2.WaveFormat.AverageBytesPerSecond) : TimeSpan.Zero);
@@ -86,8 +120,6 @@ public static class MusicPlayer
     public static List<YtmSong> YtResults { get; private set; } = new();
     public static int YtIndex { get; private set; } = -1;
     public static bool UsingYouTube { get; private set; }
-    /// True when the current YouTube queue is an auto-generated radio (RDAMVM) → extend instead of stopping at the end.
-    public static bool IsRadio { get; private set; }
     public static string? CurrentVideoId => YtCurrent?.VideoId;
     public static YtmSong? YtCurrent => (YtIndex >= 0 && YtIndex < YtResults.Count) ? YtResults[YtIndex] : null;
 
@@ -98,7 +130,7 @@ public static class MusicPlayer
 
     static MusicPlayer()
     {
-        _posTimer.Tick += (_, _) => { WatchStall(); Raise(); };
+        _posTimer.Tick += (_, _) => { WatchStall(); SyncPosDrift(); CheckDeviceChanged(); Raise(); };
     }
 
     // Belt-and-suspenders: if playback is "playing" but the position stops advancing (a stall that neither
@@ -140,51 +172,134 @@ public static class MusicPlayer
     private static void DisposePlayback()
     {
         _manualStop = true;
-        var o = _out; var r = _reader; var eq = _eq; var ff = _ff;
-        _out = null; _reader = null; _volume = null; _eq = null; _ff = null;
+        var o = _out; var r = _reader; var ff = _ff;
+        _out = null; _reader = null; _volume = null; _ff = null;
         try { if (o is not null) { o.PlaybackStopped -= OnStopped; o.Stop(); o.Dispose(); } } catch { }
         try { ff?.Dispose(); } catch { }   // stops the decode thread + frees the ffmpeg contexts
         try { r?.Dispose(); } catch { }
-        try { eq?.Dispose(); } catch { }
         if (_tempAudio is not null) { var t = _tempAudio; _tempAudio = null; try { System.IO.File.Delete(t); } catch { } }
     }
 
     /// Open + play a source (http URL or local file) off the UI thread; ignore if superseded.
     private static FfmpegNative? _ff;
+    private static string? _ffUrl;                 // url the current ffmpeg stream was opened with (for device-change restart)
+    private static string? _activeDeviceId;         // default render endpoint id captured when the chain started
+    public static bool AllowExclusive { get; set; } = false;  // exclusive bypasses the mixer but mutes other apps; this device rejects it and the residual hiss is source-side, so default off (stable shared)
+    public static bool ExclusiveActive { get; private set; }   // whether the current output is running in exclusive mode
 
     // Build the DSP chain from a WaveStream reader and start WASAPI output.
     private static void StartChain(WaveStream reader, int gen)
     {
         ISampleProvider chain = reader.ToSampleProvider();
-        _eq = new TenBandEqSampleProvider(chain);
-        for (int i = 0; i < _eqGains.Length; i++) _eq.SetGain(i, _eqEnabled ? _eqGains[i] : 0);
-        chain = _eq;
         _norm = new LoudnessNormalizeSampleProvider(chain) { Enabled = NormalizeEnabled }; chain = _norm;
         _tap = new TapSampleProvider(chain); chain = _tap;
+        // ffmpeg output is already float at the device mix rate, so this resample is normally a no-op;
+        // it only engages for other sources (e.g. a local file) whose rate differs from the device.
+        int devRate = DefaultRenderMixRate();
+        if (devRate > 0 && chain.WaveFormat.SampleRate != devRate)
+            chain = new WdlResamplingSampleProvider(chain, devRate);
         var vol = new VolumeSampleProvider(chain) { Volume = (float)_vol };
-        var outp = new WasapiOut();
+
+        // WasapiOut: try EXCLUSIVE mode first (bypasses the Windows mixer + driver effects, which is the
+        // usual source of a constant hiss when the decoded data itself is provably clean). If the device
+        // rejects the format / the stream is busy, fall back to shared mode so playback never breaks.
+        WasapiOut outp = null!;
+        bool exclusive = false;
+        if (AllowExclusive)
+        {
+            try
+            {
+                using var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+                var dev = en.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia);
+                // Realtek/consumer cards support EXCLUSIVE only for integer PCM (not IEEE float), so feed
+                // the float chain through a 16-bit PCM converter to get an exclusive-capable format.
+                var eo = new WasapiOut(dev, NAudio.CoreAudioApi.AudioClientShareMode.Exclusive, true, 0);
+                eo.Init(vol.ToWaveProvider16());
+                eo.Play();
+                outp = eo; exclusive = true;
+            }
+            catch (Exception ex) { AppLog.Log("exclusive init failed: " + ex.GetType().Name + ": " + ex.Message); outp = null!; }
+        }
+        if (outp is null)
+        {
+            // shared mode, 300 ms buffer → headroom against underrun crackle
+            outp = new WasapiOut(NAudio.CoreAudioApi.AudioClientShareMode.Shared, 300);
+            outp.Init(vol);
+            outp.Play();
+        }
+        ExclusiveActive = exclusive;
+        AppLog.Log("WASAPI output: " + (exclusive ? "EXCLUSIVE" : "shared (exclusive unavailable)"));
         outp.PlaybackStopped += OnStopped;
-        outp.Init(vol);
-        outp.Play();
         if (gen != _gen) { // superseded while opening
-            try { outp.Stop(); outp.Dispose(); reader.Dispose(); _eq?.Dispose(); } catch { }
+            try { outp.Stop(); outp.Dispose(); reader.Dispose(); } catch { }
             return;
         }
         _reader = reader; _volume = vol; _out = outp;
+        _activeDeviceId = CurrentDefaultRenderId();
         _manualStop = false;
         IsPlaying = true;
+        ReanchorPos();
         _posTimer.Start();
         Raise();
+    }
+
+    // Sample rate of the default render endpoint's WASAPI mix format (0 on any failure).
+    private static int DefaultRenderMixRate()
+    {
+        try
+        {
+            using var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            var dev = en.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia);
+            return dev.AudioClient.MixFormat.SampleRate;
+        }
+        catch { return 0; }
+    }
+
+    // ID of the current default render endpoint (null on failure). Used to detect hotplug / device switch.
+    private static string? CurrentDefaultRenderId()
+    {
+        try
+        {
+            using var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            var dev = en.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia);
+            return dev.ID;
+        }
+        catch { return null; }
+    }
+
+    // WasapiOut binds to the device that was default when it was created. When the user plugs in
+    // headphones / switches output, the running stream keeps feeding the old (now silent) endpoint.
+    // The 500ms position timer polls the default device; if it changed mid-playback, restart the chain
+    // on the new device from the same position.
+    private static void CheckDeviceChanged()
+    {
+        if (!IsPlaying || _ff is null || _ffUrl is null || _activeDeviceId is null) return;
+        var now = CurrentDefaultRenderId();
+        if (now is null || now == _activeDeviceId) return;
+        RestartOnDevice();
+    }
+
+    private static void RestartOnDevice()
+    {
+        var url = _ffUrl;
+        var pos = Position.TotalSeconds;
+        var gen = ++_gen;
+        DisposePlayback();
+        IsPlaying = false;
+        Raise();
+        PlayFfmpeg(url, gen, pos);
     }
 
     // Play a YouTube stream via the in-process ffmpeg decoder (bundled shared DLLs → single process).
     // The ffmpeg open + stream-probe runs on a background thread so the UI never freezes on a slow network.
     private static void PlayFfmpeg(string url, int gen, double startSeconds = 0)
     {
+        _ffUrl = url;
         _ = Task.Run(() =>
         {
             FfmpegNative ff;
-            try { ff = new FfmpegNative(url, startSeconds); }
+            int tr = DefaultRenderMixRate(); if (tr <= 0) tr = 48000;
+            try { ff = new FfmpegNative(url, startSeconds, tr); }
             catch (Exception ex)
             {
                 var d = System.Windows.Application.Current?.Dispatcher;
@@ -225,8 +340,6 @@ public static class MusicPlayer
         }).ContinueWith(t => { if (t.IsFaulted && gen == _gen) { IsPlaying = false; Raise(); } },
             TaskScheduler.Default);
     }
-
-    private static TenBandEqSampleProvider? _eq;
 
     private static LoudnessNormalizeSampleProvider? _norm;
     private static TapSampleProvider? _tap;
@@ -282,16 +395,16 @@ public static class MusicPlayer
             else PlayIndex(Index);
             return;
         }
-        if (IsPlaying) { _out.Pause(); IsPlaying = false; _posTimer.Stop(); }
-        else { _out.Play(); IsPlaying = true; _posTimer.Start(); }
+        if (IsPlaying) { _posSec = Position.TotalSeconds; _posRun = false; _out.Pause(); IsPlaying = false; _posTimer.Stop(); }
+        else { _out.Play(); IsPlaying = true; ReanchorPos(); _posTimer.Start(); }
         Raise();
     }
 
-    public static void Stop() { DisposePlayback(); IsPlaying = false; _posTimer.Stop(); Raise(); }
+    public static void Stop() { DisposePlayback(); IsPlaying = false; _posRun = false; _posSec = 0; _posTimer.Stop(); Raise(); }
 
     public static void Pause()
     {
-        if (_out is { } o && IsPlaying) { o.Pause(); IsPlaying = false; _posTimer.Stop(); Raise(); }
+        if (_out is { } o && IsPlaying) { _posSec = Position.TotalSeconds; _posRun = false; o.Pause(); IsPlaying = false; _posTimer.Stop(); Raise(); }
     }
 
     // ---- sleep timer ----
@@ -407,8 +520,6 @@ public static class MusicPlayer
             // Auto-advance with repeat OFF and no shuffle → stop at the last track (don't loop the list).
             if (auto && Repeat == RepeatMode.Off && !Shuffle && YtIndex >= YtResults.Count - 1)
             {
-                // A radio runs forever: fetch more from the current seed instead of stopping.
-                if (IsRadio) { _ = ExtendRadioAsync(); return; }
                 Stop(); return;
             }
             if (Shuffle && YtResults.Count > 1) { int n; do { n = _rng.Next(YtResults.Count); } while (n == YtIndex); PlayYt(n); }
@@ -438,7 +549,7 @@ public static class MusicPlayer
         _metaFor = "yt:" + song.VideoId;
         var token = "yt:" + song.VideoId;
         Raise();
-        StartLyrics(song.Title, song.Artist, YtmClient.ParseDuration(song.Duration));
+        StartLyrics(song.Title, song.Artist, YtmClient.ParseDuration(song.Duration), song.VideoId);
         try
         {
             var url = CachedUrl(song.VideoId) ?? await YtmClient.GetAudioUrlAsync(song.VideoId);
@@ -454,7 +565,7 @@ public static class MusicPlayer
     }
 
     /// Replace the YouTube queue with fresh search results and start from the top.
-    public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; IsRadio = false; }
+    public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; }
 
     // ---- real queue: append / remove / reorder the play queue ----
     public static void Enqueue(YtmSong song) { YtResults.Add(song); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; Raise(); }
@@ -489,31 +600,6 @@ public static class MusicPlayer
     /// Set a queue from a list of songs and immediately play one of them.
     public static void PlaySongs(List<YtmSong> songs, int index) { SetYouTubeResults(songs); if (index >= 0 && index < songs.Count) PlayYt(index); }
 
-    /// Start a YouTube Music radio (autoplay mix) seeded from a song and play it.
-    public static async void PlayRadio(string videoId)
-    {
-        if (string.IsNullOrEmpty(videoId)) return;
-        var songs = await YtmClient.StartRadioAsync(videoId, 50);
-        if (songs.Count == 0) { Fail("Không mở được đài radio cho bài này."); return; }
-        SetYouTubeResults(songs);
-        IsRadio = true;
-        PlayYt(0);
-    }
-
-    // Fetch more radio tracks from the current seed and append them (radio never runs dry).
-    private static async Task ExtendRadioAsync()
-    {
-        var seed = CurrentVideoId;
-        if (string.IsNullOrEmpty(seed)) { Stop(); return; }
-        var more = await YtmClient.StartRadioAsync(seed, 40);
-        var have = new HashSet<string>();
-        foreach (var s in YtResults) if (!string.IsNullOrEmpty(s.VideoId)) have.Add(s.VideoId);
-        int added = 0;
-        foreach (var s in more) if (!string.IsNullOrEmpty(s.VideoId) && have.Add(s.VideoId)) { YtResults.Add(s); added++; }
-        if (added == 0) { Stop(); return; }
-        PlayYt(YtIndex + 1);
-    }
-
     /// Restore the last-played index (from app_flags) after a folder scan, without auto-playing.
     public static void RestoreResume()
     {
@@ -532,30 +618,15 @@ public static class MusicPlayer
     public static void Seek(double seconds)
     {
         seconds = Math.Max(0, seconds);
-        if (_ff is { } ff) { try { ff.Seek(seconds); } catch { } Raise(); return; } // in-place, no restart
+        if (_ff is { } ff) { try { ff.Seek(seconds); } catch { } _posSec = seconds; _posUtc = DateTime.UtcNow; _posRun = IsPlaying; Raise(); return; } // in-place, no restart
         try
         {
-            if (_reader is { } r) { r.CurrentTime = TimeSpan.FromSeconds(seconds); Raise(); }
+            if (_reader is { } r) { r.CurrentTime = TimeSpan.FromSeconds(seconds); ReanchorPos(); Raise(); }
         }
         catch { }
     }
     public static void SetVolume(double v01) { _vol = Math.Clamp(v01, 0, 1); if (_volume is not null) _volume.Volume = (float)_vol; }
     public static double Volume => _vol;
-
-    // ---- 10-band EQ ----
-    private static bool _eqEnabled;
-    public static bool EqEnabled { get => _eqEnabled; set { _eqEnabled = value; ApplyEq(); } }
-    private static readonly double[] _eqGains = new double[10];
-    public static double[] EqGains => (double[])_eqGains.Clone();
-    public static void SetEqGain(int band, double db)
-    {
-        if (band < 0 || band >= _eqGains.Length) return;
-        _eqGains[band] = Math.Clamp(db, -12, 12);
-        _eq?.SetGain(band, _eqEnabled ? _eqGains[band] : 0);
-    }
-    public static void ApplyEq() { for (int i = 0; i < _eqGains.Length; i++) _eq?.SetGain(i, _eqEnabled ? _eqGains[i] : 0); }
-    public static void ApplyEqPreset(double[] g) { for (int i = 0; i < _eqGains.Length && i < g.Length; i++) { _eqGains[i] = Math.Clamp(g[i], -12, 12); _eq?.SetGain(i, _eqEnabled ? _eqGains[i] : 0); } }
-    public static void ResetEq() { for (int i = 0; i < _eqGains.Length; i++) { _eqGains[i] = 0; _eq?.SetGain(i, 0); } }
 
     // ---- Lyrics (LRCLib synced lines, line-level karaoke) ----
     public static event Action? LyricsChanged;
@@ -570,19 +641,29 @@ public static class MusicPlayer
         return idx;
     }
 
-    private static void StartLyrics(string title, string artist, double dur)
+    private static void StartLyrics(string title, string artist, double dur, string? videoId = null)
     {
         _lrcCts?.Cancel();
         var cts = new CancellationTokenSource(); _lrcCts = cts;
         Lyrics = Array.Empty<LrcLine>(); LyricsChanged?.Invoke();
-        _ = LoadLyricsAsync(title, artist, dur, cts.Token);
+        _ = LoadLyricsAsync(title, artist, dur, videoId, cts.Token);
     }
 
-    private static async Task LoadLyricsAsync(string title, string artist, double dur, CancellationToken ct)
+    private static async Task LoadLyricsAsync(string title, string artist, double dur, string? videoId, CancellationToken ct)
     {
         IReadOnlyList<LrcLine> res = new List<LrcLine>();
-        try { res = await LrcClient.GetAsync(title, artist, dur, ct) ?? new List<LrcLine>(); }
-        catch { }
+        // Prefer a word-level source (exact per-word timing → karaoke matches the singing 1:1).
+        // Better Lyrics proxy needs a videoId; fall back to LRCLib (line-level) when unavailable.
+        if (!string.IsNullOrEmpty(videoId))
+        {
+            try { res = await BetterLyricsClient.GetAsync(videoId!, title, artist, dur, ct) ?? new List<LrcLine>(); }
+            catch { }
+        }
+        if (res.Count == 0 && !ct.IsCancellationRequested)
+        {
+            try { res = await LrcClient.GetAsync(title, artist, dur, ct) ?? new List<LrcLine>(); }
+            catch { }
+        }
         if (ct.IsCancellationRequested) return;
         Lyrics = res; LyricsChanged?.Invoke();
     }

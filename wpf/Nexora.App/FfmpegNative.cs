@@ -19,17 +19,19 @@ public sealed unsafe class FfmpegNative : Stream
     private AVPacket* _pkt;
     private AVFrame* _frame;
     private int _audioIdx = -1;
+    private string? _tempFile;
 
-    private const int Rate = 44100, Chan = 2, Bits = 16;
+    private const int Chan = 2;
     private const string ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-    private static readonly long BytesPerSec = (long)Rate * Chan * (Bits / 8);
+    private readonly int _outRate;          // output sample rate = device mix rate (resampled once in swr)
+    private readonly long BytesPerSec;      // _outRate * Chan * 4 (IEEE float)
 
-    // decode-thread-owned scratch (single frame PCM); no cross-thread sharing
-    private readonly byte[] _outBuf = new byte[16384 * Chan * 2];
+    // decode-thread-owned scratch (single frame PCM); float output = 4 bytes/sample
+    private readonly byte[] _outBuf = new byte[16384 * Chan * 4];
 
-    // ring buffer (producer=decode thread, consumer=audio thread)
+    // ring buffer (producer=decode thread, consumer=audio thread). 4 MB ≈ 10.7 s at 48 kHz stereo float.
     private readonly object _rbLock = new();
-    private readonly byte[] _rb = new byte[2 * 1024 * 1024]; // ~11.6 s
+    private readonly byte[] _rb = new byte[4 * 1024 * 1024];
     private int _rbHead, _rbTail, _rbLen;
     private bool _rbEof;
 
@@ -43,7 +45,7 @@ public sealed unsafe class FfmpegNative : Stream
 
     public double Duration => _durationSec;
     public double PlaySeconds => _start + Interlocked.Read(ref _bytesOut) / (double)BytesPerSec;
-    public WaveStream Reader => new RawSourceWaveStream(this, new WaveFormat(Rate, Bits, Chan));
+    public WaveStream Reader => new RawSourceWaveStream(this, WaveFormat.CreateIeeeFloatWaveFormat(_outRate, Chan));
 
     private static string BinDir
     {
@@ -109,24 +111,48 @@ public sealed unsafe class FfmpegNative : Stream
         _dllDirSet = true;
     }
 
-    public FfmpegNative(string urlOrPath, double startSeconds = 0)
+    public FfmpegNative(string urlOrPath, double startSeconds = 0, int targetRate = 48000)
     {
+        _outRate = targetRate > 0 ? targetRate : 48000;
+        BytesPerSec = (long)_outRate * Chan * 4;
         EnsureDllSearchPath();
         ffmpeg.RootPath = BinDir;
         try { ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR); } catch { /* minimal build may not export av_log_set_level */ }
 
+        // Preferred path: download the FULL track (GetStreamBytesAsync: VisionOs UA + Range, ~5MB/0.5-1.3s)
+        // to a temp file and decode from DISK → no real-time network jitter → no reconnect-induced crackle.
+        // Fallback path: if the download or file-open fails for any reason, open the URL directly (with
+        // reconnect) so playback ALWAYS starts. The minimal build supports both `file` and `https/tls/schannel`.
+        byte[]? data = null;
+        for (int attempt = 0; attempt < 3 && data is null; attempt++)
+        {
+            try { data = YtmClient.GetStreamBytesAsync(urlOrPath).GetAwaiter().GetResult(); }
+            catch { data = null; }
+            if (data is null && attempt < 2) Thread.Sleep(300);
+        }
+
         AVFormatContext* fmt = null;
-        // Hard I/O timeout + auto-reconnect so a stalled network read returns an error (→ EOF → advance/retry)
-        // instead of blocking the decode thread forever and freezing playback. Critical for flaky links / other machines.
-        AVDictionary* opts = null;
-        ffmpeg.av_dict_set(&opts, "timeout", "12000000", 0);        // socket I/O timeout 12s (µs)
-        ffmpeg.av_dict_set(&opts, "rw_timeout", "12000000", 0);     // read/write timeout (generic)
-        ffmpeg.av_dict_set(&opts, "reconnect", "1", 0);
-        ffmpeg.av_dict_set(&opts, "reconnect_streamed", "1", 0);
-        ffmpeg.av_dict_set(&opts, "reconnect_delay_max", "5", 0);
-        ffmpeg.av_dict_set(&opts, "user_agent", ChromeUA, 0);
-        int rc = ffmpeg.avformat_open_input(&fmt, urlOrPath, null, &opts);
-        ffmpeg.av_dict_free(&opts);
+        int rc = -1;
+        if (data is not null && data.Length > 1024)
+        {
+            _tempFile = Path.Combine(Path.GetTempPath(), "nexora_" + Guid.NewGuid().ToString("N") + ".m4a");
+            try { File.WriteAllBytes(_tempFile, data); } catch { TryDeleteTemp(); }
+            data = null;
+            if (_tempFile is not null) rc = ffmpeg.avformat_open_input(&fmt, _tempFile, null, null);
+        }
+        if (rc < 0)
+        {
+            TryDeleteTemp();
+            AVDictionary* opts = null;
+            ffmpeg.av_dict_set(&opts, "timeout", "12000000", 0);
+            ffmpeg.av_dict_set(&opts, "rw_timeout", "12000000", 0);
+            ffmpeg.av_dict_set(&opts, "reconnect", "1", 0);
+            ffmpeg.av_dict_set(&opts, "reconnect_streamed", "1", 0);
+            ffmpeg.av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+            ffmpeg.av_dict_set(&opts, "user_agent", ChromeUA, 0);
+            rc = ffmpeg.avformat_open_input(&fmt, urlOrPath, null, &opts);
+            ffmpeg.av_dict_free(&opts);
+        }
         if (rc < 0) throw new InvalidOperationException("avformat_open_input failed: " + rc);
         _fmt = fmt;
         try
@@ -144,9 +170,11 @@ public sealed unsafe class FfmpegNative : Stream
             if (ffmpeg.avcodec_open2(_ctx, dec, null) < 0) throw new InvalidOperationException("avcodec_open2 failed");
 
             AVChannelLayout outL; ffmpeg.av_channel_layout_default(&outL, Chan);
-            int srcRate = _ctx->sample_rate > 0 ? _ctx->sample_rate : Rate;
+            int srcRate = _ctx->sample_rate > 0 ? _ctx->sample_rate : _outRate;
+            // Output packed IEEE float at the device rate: swr does the one high-quality resample here
+            // (on the decode thread), so no 16-bit quantization and no second resampler on the render thread.
             SwrContext* swr = null;
-            if (ffmpeg.swr_alloc_set_opts2(&swr, &outL, AVSampleFormat.AV_SAMPLE_FMT_S16, Rate,
+            if (ffmpeg.swr_alloc_set_opts2(&swr, &outL, AVSampleFormat.AV_SAMPLE_FMT_FLT, _outRate,
                     &_ctx->ch_layout, _ctx->sample_fmt, srcRate, 0, null) < 0 || swr is null)
             { ffmpeg.av_channel_layout_uninit(&outL); throw new InvalidOperationException("swr_alloc_set_opts2 failed"); }
             _swr = swr;
@@ -162,7 +190,13 @@ public sealed unsafe class FfmpegNative : Stream
             _thread = new Thread(DecodeLoop) { IsBackground = true, Name = "nexora-ffmpeg-decode", Priority = ThreadPriority.AboveNormal };
             _thread.Start();
         }
-        catch { FreeNative(); throw; }
+        catch { FreeNative(); TryDeleteTemp(); throw; }
+    }
+
+    private void TryDeleteTemp()
+    {
+        var t = _tempFile; if (t is null) return; _tempFile = null;
+        try { File.Delete(t); } catch { }
     }
 
     // ---- decode producer thread ----
@@ -207,7 +241,7 @@ public sealed unsafe class FfmpegNative : Stream
     {
         int inCount = _frame->nb_samples;
         if (inCount <= 0) { ffmpeg.av_frame_unref(_frame); return 0; }
-        int cap = _outBuf.Length / (Chan * 2);
+        int cap = _outBuf.Length / (Chan * 4);
         int got;
         fixed (byte* ob = _outBuf)
         {
@@ -217,7 +251,7 @@ public sealed unsafe class FfmpegNative : Stream
             got = ffmpeg.swr_convert(_swr, outpp, cap, inpp, inCount);
         }
         ffmpeg.av_frame_unref(_frame);
-        return got < 0 ? 0 : got * Chan * 2;
+        return got < 0 ? 0 : got * Chan * 4;   // float bytes
     }
 
     private void WriteRing(byte[] src, int len)
@@ -305,6 +339,7 @@ public sealed unsafe class FfmpegNative : Stream
         try { _thread?.Join(2000); } catch { }
         _thread = null;
         FreeNative();
+        TryDeleteTemp();
         base.Dispose(disposing);
     }
 }

@@ -8,8 +8,12 @@ using System.Threading.Tasks;
 
 namespace Nexora.App;
 
-/// One synced lyric line (LRCLib LRC format is line-level, not word-level).
-public readonly record struct LrcLine(TimeSpan Time, string Text);
+/// One word with its exact timing (seconds). Populated only by word-level sources (Better Lyrics);
+/// null on line-level sources (LRCLib), where the karaoke sweep falls back to pro-rating by length.
+public readonly record struct LyricWord(string Text, double StartSec, double EndSec);
+
+/// One synced lyric line. `Words` is non-null when a word-level source supplied exact per-word timings.
+public readonly record struct LrcLine(TimeSpan Time, string Text, LyricWord[]? Words = null);
 
 /// Fetches synced lyrics from LRCLib (public, no key) — behaviour re-implemented in C#, not copied (Aeri is GPL).
 /// Tries the exact /get match (title+artist+duration), then falls back to /search.
