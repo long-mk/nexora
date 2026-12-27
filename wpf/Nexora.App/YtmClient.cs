@@ -578,9 +578,24 @@ public static class YtmClient
                 if (be.TryGetProperty("browseId", out var b) && b.ValueKind == JsonValueKind.String) bid = b.GetString() ?? "";
                 if (be.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.String) prm = p.GetString() ?? "";
             }
+            if (string.IsNullOrEmpty(bid) && ep.TryGetProperty("watchPlaylistEndpoint", out var wpe) && wpe.ValueKind == JsonValueKind.Object
+                && wpe.TryGetProperty("playlistId", out var pid) && pid.ValueKind == JsonValueKind.String)
+            {
+                var plid = pid.GetString() ?? "";
+                if (!string.IsNullOrEmpty(plid)) bid = NormalizePlaylistBrowseId(plid);
+            }
         }
+        // Never treat an album/artist/playlist tile as a playable single song.
+        if (!string.IsNullOrEmpty(bid)) vid = "";
         if (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid)) return null;
-        return new YtmCard(title, sub, vid, bid, prm, UpgradeThumb(FirstThumb(it), vid));
+        return new YtmCard(title, sub, vid, bid, prm, UpgradeThumb(BestThumb(it), vid));
+    }
+
+    private static string NormalizePlaylistBrowseId(string id)
+    {
+        if (string.IsNullOrEmpty(id)) return id;
+        if (id.StartsWith("VL") || id.StartsWith("UC") || id.StartsWith("MPRE") || id.StartsWith("FE")) return id;
+        return "VL" + id;
     }
 
     private static string FirstThumb(JsonElement el)
@@ -680,7 +695,39 @@ public static class YtmClient
 
     private static YtmSong? ParseItem(JsonElement item)
     {
-        string videoId = FirstString(item, "videoId");
+        // Reject non-song rows (artist/album/playlist/etc.) whose top-level navigationEndpoint is a browseEndpoint.
+        if (item.TryGetProperty("navigationEndpoint", out var topEp) && topEp.ValueKind == JsonValueKind.Object
+            && topEp.TryGetProperty("browseEndpoint", out var topBe) && topBe.ValueKind == JsonValueKind.Object
+            && topBe.TryGetProperty("browseId", out var topBid) && topBid.ValueKind == JsonValueKind.String)
+        {
+            var bid = topBid.GetString() ?? "";
+            if (!string.IsNullOrEmpty(bid)) return null;
+        }
+
+        // Resolve videoId strictly from song-level fields (never from nested menu/radio buttons).
+        string videoId = "";
+        if (item.TryGetProperty("playlistItemData", out var pidObj) && pidObj.ValueKind == JsonValueKind.Object
+            && pidObj.TryGetProperty("videoId", out var pidVal) && pidVal.ValueKind == JsonValueKind.String)
+            videoId = pidVal.GetString() ?? "";
+        if (string.IsNullOrEmpty(videoId) && item.TryGetProperty("navigationEndpoint", out var ep2) && ep2.ValueKind == JsonValueKind.Object
+            && ep2.TryGetProperty("watchEndpoint", out var we2) && we2.ValueKind == JsonValueKind.Object
+            && we2.TryGetProperty("videoId", out var weVal) && weVal.ValueKind == JsonValueKind.String)
+            videoId = weVal.GetString() ?? "";
+        if (string.IsNullOrEmpty(videoId) && item.TryGetProperty("flexColumns", out var fcCheck) && fcCheck.ValueKind == JsonValueKind.Array && fcCheck.GetArrayLength() > 0)
+        {
+            var c0 = fcCheck[0];
+            if (c0.TryGetProperty("musicResponsiveListItemFlexColumnRenderer", out var fc0)
+                && fc0.TryGetProperty("text", out var tx0) && tx0.TryGetProperty("runs", out var rr0) && rr0.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var run in rr0.EnumerateArray())
+                    if (run.TryGetProperty("navigationEndpoint", out var rep) && rep.ValueKind == JsonValueKind.Object
+                        && rep.TryGetProperty("watchEndpoint", out var rwe) && rwe.ValueKind == JsonValueKind.Object
+                        && rwe.TryGetProperty("videoId", out var rvid) && rvid.ValueKind == JsonValueKind.String)
+                    { videoId = rvid.GetString() ?? ""; break; }
+            }
+        }
+        // Only accept real 11-char YouTube videoIds.
+        if (videoId.Length != 11) return null;
 
         // WEB_REMIX song rows lay out as flexColumns: [0]=title, [1]="artist • album • duration", [2]=play count.
         // Parse by column (ignore the play-count column) so artist/album aren't polluted by badges or counts.
@@ -1275,32 +1322,85 @@ public static class YtmClient
 
     public static async Task<YtmAlbum?> AlbumPageAsync(string browseId, CancellationToken ct = default)
     {
-        var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
+        if (string.IsNullOrWhiteSpace(browseId)) return null;
+        // YouTube Music requires the "VL" prefix for playlist browseIds (PL..., OLAK..., RDCLAK..., etc.).
+        var candidates = new List<string>();
+        if (browseId.StartsWith("VL") || browseId.StartsWith("MPRE") || browseId.StartsWith("FE"))
+        {
+            candidates.Add(browseId);
+        }
+        else
+        {
+            candidates.Add("VL" + browseId);
+            candidates.Add(browseId);
+        }
+
+        foreach (var bid in candidates)
+        {
+            var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = bid };
+            try
+            {
+                using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
+                var root = doc.RootElement;
+                CaptureVisitor(root);
+                string title = "", artist = "", thumb = "";
+                foreach (var hk in new[] { "musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer", "musicItemHeaderRenderer" })
+                    foreach (var h in FindAll(root, hk))
+                    {
+                        if (string.IsNullOrEmpty(title)) title = HeaderTitle(h);
+                        if (string.IsNullOrEmpty(artist)) artist = FirstSubRun(h, "subtitle");
+                        if (string.IsNullOrEmpty(thumb)) thumb = BestThumb(h);
+                        if (!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(thumb)) break;
+                    }
+                var songs = new List<YtmSong>();
+                var seen = new HashSet<string>();
+                foreach (var it in FindAll(root, "musicResponsiveListItemRenderer"))
+                {
+                    var s = ParseItem(it);
+                    if (s is not null && s.VideoId.Length == 11 && seen.Add(s.VideoId)) songs.Add(s);
+                }
+                // Fallback for playlists that embed tracks as musicTwoRowItemRenderer.
+                if (songs.Count == 0)
+                {
+                    foreach (var tr in FindAll(root, "musicTwoRowItemRenderer"))
+                    {
+                        var c = CardFromTwoRow(tr);
+                        if (c is not null && c.VideoId.Length == 11 && seen.Add(c.VideoId))
+                            songs.Add(new YtmSong(c.VideoId, c.Title, c.Subtitle, title, "", c.ThumbUrl));
+                    }
+                }
+                // Album header subtitle is usually just "type • year" (no artist) → the first track's artist is the reliable source.
+                if (string.IsNullOrEmpty(artist) && songs.Count > 0 && !string.IsNullOrEmpty(songs[0].Artist)) artist = songs[0].Artist;
+                if (songs.Count > 0) return new YtmAlbum(title, artist, UpgradeThumb(thumb, ""), songs);
+            }
+            catch { }
+        }
+
+        // Last-resort fallback for Radio / Mix / Playlist IDs that only resolve via the `next` endpoint.
+        string plId = browseId.StartsWith("VL") ? browseId.Substring(2) : browseId;
         try
         {
-            using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
-            var root = doc.RootElement;
-            CaptureVisitor(root);
-            string title = "", artist = "", thumb = "";
-            foreach (var hk in new[] { "musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicItemHeaderRenderer" })
-                foreach (var h in FindAll(root, hk))
-                {
-                    title = HeaderTitle(h);
-                    if (!string.IsNullOrEmpty(title)) { artist = FirstSubRun(h, "subtitle"); thumb = FirstThumb(h); break; }
-                }
+            var nbody = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["playlistId"] = plId, ["isAudioOnly"] = true };
+            using var ndoc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", nbody, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
             var songs = new List<YtmSong>();
             var seen = new HashSet<string>();
-            foreach (var it in FindAll(root, "musicResponsiveListItemRenderer"))
+            foreach (var pvr in FindAll(ndoc.RootElement, "playlistPanelVideoRenderer"))
             {
-                var s = ParseItem(it);
-                if (s is not null && !string.IsNullOrEmpty(s.VideoId) && seen.Add(s.VideoId)) songs.Add(s);
+                string vid = pvr.TryGetProperty("videoId", out var vp) && vp.ValueKind == JsonValueKind.String ? (vp.GetString() ?? "") : "";
+                if (vid.Length != 11 || !seen.Add(vid)) continue;
+                string t = Run0(pvr, "title");
+                string a = Run0(pvr, "shortBylineText");
+                if (string.IsNullOrEmpty(a)) a = Run0(pvr, "longBylineText");
+                string dur = Run0(pvr, "lengthText");
+                string th = BestThumb(pvr);
+                if (!string.IsNullOrEmpty(t)) songs.Add(new YtmSong(vid, t, a, "", dur, UpgradeThumb(th, vid)));
             }
-            // Album header subtitle is usually just "type • year" (no artist) → the first track's artist is the reliable source.
-            if (songs.Count > 0 && !string.IsNullOrEmpty(songs[0].Artist)) artist = songs[0].Artist;
-            if (songs.Count == 0 && string.IsNullOrEmpty(title)) return null;
-            return new YtmAlbum(title, artist, UpgradeThumb(thumb, ""), songs);
+            if (songs.Count > 0) return new YtmAlbum("", songs[0].Artist, songs[0].ThumbUrl, songs);
         }
-        catch { return null; }
+        catch { }
+
+        AppLog.Log($"AlbumPageAsync empty for browseId='{browseId}'");
+        return null;
     }
 
     // subtitle can be a single runs list or a list of run-groups; take the 2nd text run (artist/year).
@@ -1407,12 +1507,23 @@ public static class YtmClient
                     if (be.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.String) prm = p.GetString() ?? "";
                 }
             }
+            // Playlist/album/artist rows may carry browseId on top-level navigationEndpoint or inside a play/watchPlaylist overlay.
+            if (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid))
+            {
+                foreach (var wpe in FindAll(el, "watchPlaylistEndpoint"))
+                    if (wpe.TryGetProperty("playlistId", out var wpl) && wpl.ValueKind == JsonValueKind.String)
+                    {
+                        var pl = wpl.GetString() ?? "";
+                        if (!string.IsNullOrEmpty(pl)) { bid = NormalizePlaylistBrowseId(pl); break; }
+                    }
+            }
             // Artist/album/playlist rows have browseId; don't let nested menu videoIds turn them into songs.
             if (!string.IsNullOrEmpty(bid)) vid = "";
             // Song rows carry the id in playlistItemData.videoId (their navigationEndpoint is often empty).
             if (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid)
                 && el.TryGetProperty("playlistItemData", out var pid) && pid.ValueKind == JsonValueKind.Object
                 && pid.TryGetProperty("videoId", out var pv) && pv.ValueKind == JsonValueKind.String) vid = pv.GetString() ?? "";
+            if (!string.IsNullOrEmpty(vid) && vid.Length != 11) vid = "";
             var texts = new List<string>();
             foreach (var r in FindAll(el, "runs"))
                 foreach (var rr in r.EnumerateArray())

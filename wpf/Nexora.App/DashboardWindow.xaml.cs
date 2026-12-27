@@ -1347,7 +1347,7 @@ public partial class DashboardWindow : Window
         {
             // Artist channels are "UC…"; albums ("MPRE…") and playlists ("PL/VL/RD…") render as a track page.
             if (c.BrowseId.StartsWith("UC")) await ShowArtistPage(c.BrowseId, c.Title, c.ThumbUrl);
-            else await ShowAlbumPage(c.BrowseId, c.Title);
+            else await ShowAlbumPage(c.BrowseId, c.Title, c.ThumbUrl);
         }
     }
 
@@ -1384,7 +1384,7 @@ public partial class DashboardWindow : Window
         SetStatus(artist.Name);
     }
 
-    private async Task ShowAlbumPage(string browseId, string fallbackTitle)
+    private async Task ShowAlbumPage(string browseId, string fallbackTitle, string fallbackThumb = "")
     {
         int seq = ++_detailSeq;
         ShowPanel("detail");
@@ -1397,14 +1397,16 @@ public partial class DashboardWindow : Window
         if (album is null || album.Songs.Count == 0) { DetailPanel.Children.Add(EmptyState("Trống", "Không có bài trong mục này.")); SetStatus("Trống"); return; }
         _allShown = album.Songs;
         var songs = album.Songs;
+        string displayTitle = !string.IsNullOrEmpty(album.Title) ? album.Title : fallbackTitle;
+        string thumb = !string.IsNullOrEmpty(album.ThumbUrl) ? album.ThumbUrl : fallbackThumb;
         DetailPanel.Children.Add(BuildDetailHeader(
-            album.Title, album.Artist, album.ThumbUrl,
+            displayTitle, album.Artist, thumb,
             "Phát tất cả", () => { _allShown = songs; MusicPlayer.PlaySongs(songs, 0); },
             "Thêm vào hàng đợi", () => { MusicPlayer.EnqueueRange(songs); SetStatus($"Đã thêm {songs.Count} bài vào hàng đợi"); }));
         var list = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
         foreach (var s in songs) list.Children.Add(BuildSongRow(s));
         DetailPanel.Children.Add(list);
-        SetStatus($"{album.Title} · {songs.Count} bài");
+        SetStatus($"{displayTitle} · {songs.Count} bài");
     }
 
     // A detail header: big cover + title + subtitle + optional primary/secondary actions.

@@ -648,11 +648,19 @@ public static class MusicPlayer
         if (Playlist.Count > 0) PlayIndex((Index - 1 + Playlist.Count) % Playlist.Count);
     }
 
+    private static bool IsValidSong(YtmSong? s) => s is not null && s.VideoId is { Length: 11 };
+
     /// Play a YouTube Music search result: resolve its plain stream URL + artwork in parallel, then stream immediately.
     private static int _ytPickSeq;
     public static async void PlayYt(int i)
     {
         if (i < 0 || i >= YtResults.Count) return;
+        var song = YtResults[i];
+        if (!IsValidSong(song))
+        {
+            Fail($"Mục này không phải bài hát hợp lệ ({song.Title}).");
+            return;
+        }
         UsingYouTube = true;
         YtIndex = i;
         int pick = ++_ytPickSeq;
@@ -662,7 +670,6 @@ public static class MusicPlayer
         _posRun = false;
         _posSec = 0;
         var ct = ResetPlayCts();
-        var song = YtResults[i];
         Meta = new TrackMeta(song.Title, song.Artist, song.Album, 0, 0, null);
         _metaFor = "yt:" + song.VideoId;
         var token = _metaFor;
@@ -697,8 +704,16 @@ public static class MusicPlayer
         catch (Exception ex) { RunOnUi(() => { if (pick == _ytPickSeq) { IsPlaying = false; Fail("Lỗi phát: " + ex.Message); Raise(); } }); }
     }
 
-    /// Replace the YouTube queue with fresh search results and start from the top.
-    public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; QueueVersion++; }
+    /// Replace the YouTube queue with valid songs only (never artists/playlists/albums).
+    public static void SetYouTubeResults(List<YtmSong> results)
+    {
+        var clean = new List<YtmSong>();
+        foreach (var s in results) if (IsValidSong(s)) clean.Add(s);
+        YtResults = clean;
+        YtIndex = -1;
+        UsingYouTube = clean.Count > 0;
+        QueueVersion++;
+    }
 
     /// Clear the entire YouTube queue and stop playback if currently playing from YouTube.
     public static void ClearQueue()
@@ -711,8 +726,18 @@ public static class MusicPlayer
     }
 
     // ---- real queue: append / remove / reorder the play queue ----
-    public static void Enqueue(YtmSong song) { YtResults.Add(song); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; QueueVersion++; Raise(); }
-    public static void EnqueueRange(IEnumerable<YtmSong> songs) { foreach (var s in songs) YtResults.Add(s); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; QueueVersion++; Raise(); }
+    public static void Enqueue(YtmSong song)
+    {
+        if (!IsValidSong(song)) return;
+        YtResults.Add(song); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; QueueVersion++; Raise();
+    }
+    public static void EnqueueRange(IEnumerable<YtmSong> songs)
+    {
+        int added = 0;
+        foreach (var s in songs) if (IsValidSong(s)) { YtResults.Add(s); added++; }
+        if (added == 0) return;
+        UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; QueueVersion++; Raise();
+    }
 
     public static void RemoveFromQueue(int i)
     {
@@ -742,8 +767,15 @@ public static class MusicPlayer
         Raise();
     }
 
-    /// Set a queue from a list of songs and immediately play one of them.
-    public static void PlaySongs(List<YtmSong> songs, int index) { SetYouTubeResults(songs); if (index >= 0 && index < songs.Count) PlayYt(index); }
+    /// Set a queue from a list of songs (filtering to valid tracks) and immediately play one of them.
+    public static void PlaySongs(List<YtmSong> songs, int index)
+    {
+        var target = (index >= 0 && index < songs.Count) ? songs[index] : null;
+        SetYouTubeResults(songs);
+        if (target is null || !IsValidSong(target)) return;
+        int newIdx = YtResults.IndexOf(target);
+        if (newIdx >= 0) PlayYt(newIdx);
+    }
 
     /// Restore the last-played index (from app_flags) after a folder scan, without auto-playing.
     public static void RestoreResume()
