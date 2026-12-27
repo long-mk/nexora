@@ -498,12 +498,14 @@ public static class YtmClient
                     if (string.IsNullOrWhiteSpace(title)) title = fallbackTitle;
                     if (!seen.Add(ShelfKey(sh, title))) continue;
                     var cards = ParseCards(sh, new HashSet<string>());
+                    if (browseId == "FEmusic_liked_videos") FilterLikedCardDeltas(cards);
                     if (cards.Count >= 2) result.Add(new YtmRow(title, cards.Take(24).ToList(), ContinuationToken(sh)));
                 }
             // Fallback: if the feed has no titled shelves but has loose cards, emit one row so it isn't empty.
             if (result.Count == 0)
             {
                 var loose = ParseCards(root, new HashSet<string>());
+                if (browseId == "FEmusic_liked_videos") FilterLikedCardDeltas(loose);
                 if (loose.Count > 0) result.Add(new YtmRow(fallbackTitle, loose.Take(24).ToList(), ""));
             }
         }
@@ -1043,15 +1045,33 @@ public static class YtmClient
         }
     }
 
+    private static void FilterLikedCardDeltas(List<YtmCard> cards)
+    {
+        EnsureDeltasLoaded();
+        lock (_likeLock)
+            cards.RemoveAll(c => !string.IsNullOrEmpty(c.VideoId) && _pendingUnlike.Contains(c.VideoId));
+    }
+
     /// Liked songs (auth). Returns empty when signed out.
     public static async Task<List<YtmSong>> LikedAsync(CancellationToken ct = default)
     {
         EnsureDeltasLoaded();
         var list = await BrowseSongsAsync("FEmusic_liked_videos", ct).ConfigureAwait(false);
-        // Drop the non-song control row ("Phát ngẫu nhiên tất cả") which has no videoId,
-        // plus any videos the user un-liked (persisted delta) that the cached server list still shows.
+        var serverIds = new HashSet<string>();
+        foreach (var s in list) if (!string.IsNullOrEmpty(s.VideoId)) serverIds.Add(s.VideoId);
+        // Reconcile persisted deltas against the server response so they self-heal once YouTube catches up:
+        // - unliked id no longer on server → drop from _pendingUnlike
+        // - liked id now on server → drop from _pendingLike
         lock (_likeLock)
+        {
+            bool changed = false;
+            changed |= _pendingUnlike.RemoveWhere(id => !serverIds.Contains(id)) > 0;
+            changed |= _pendingLike.RemoveWhere(id => serverIds.Contains(id)) > 0;
+            if (changed) SaveDeltasLocked();
+            // Drop the non-song control row ("Phát ngẫu nhiên tất cả") which has no videoId,
+            // plus any videos the user un-liked that the cached server list still shows.
             list.RemoveAll(s => string.IsNullOrEmpty(s.VideoId) || _pendingUnlike.Contains(s.VideoId));
+        }
         return list;
     }
 
@@ -1148,15 +1168,34 @@ public static class YtmClient
         {
             using var doc = await PostJsonAsync("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false);
             var r = doc.RootElement;
+            bool? status = null;
             if (r.TryGetProperty("frameworkUpdates", out var fu) && fu.TryGetProperty("entityBatchUpdate", out var eb) && eb.TryGetProperty("mutations", out var muts))
                 foreach (var mm in muts.EnumerateArray())
                     if (mm.TryGetProperty("payload", out var p) && p.TryGetProperty("likeStatusEntity", out var e)
                         && e.TryGetProperty("likeStatus", out var ls) && ls.ValueKind == JsonValueKind.String)
-                        return ls.GetString() == "LIKE";
-            if (r.TryGetProperty("playerOverlays", out var po))
+                    { status = ls.GetString() == "LIKE"; break; }
+            if (status is null && r.TryGetProperty("playerOverlays", out var po))
                 foreach (var el in Descendants(po))
-                    if (el.ValueKind == JsonValueKind.String) { var s = el.GetString(); if (s is "LIKE" or "DISLIKE" or "INDIFFERENT") return s == "LIKE"; }
-            return null;
+                    if (el.ValueKind == JsonValueKind.String) { var s = el.GetString(); if (s is "LIKE" or "DISLIKE" or "INDIFFERENT") { status = s == "LIKE"; break; } }
+            if (status.HasValue)
+            {
+                EnsureDeltasLoaded();
+                lock (_likeLock)
+                {
+                    // `next` likeStatus is authoritative/real-time → reconcile local cache + deltas with web state.
+                    if (status.Value)
+                    {
+                        _liked.Add(videoId);
+                        if (_pendingUnlike.Remove(videoId)) SaveDeltasLocked();
+                    }
+                    else
+                    {
+                        _liked.Remove(videoId);
+                        if (_pendingLike.Remove(videoId)) SaveDeltasLocked();
+                    }
+                }
+            }
+            return status;
         }
         catch { return null; }
     }

@@ -849,6 +849,7 @@ public partial class DashboardWindow : Window
             MusicPlayer.LyricsChanged += OnLyricsChanged;
         }
         UpdateLoginBtn();
+        EnsureLikedLoaded();
         _entered = true;
         MusicGate.Visibility = Visibility.Collapsed; // no login gate — show the feed immediately (login stays available in Thư viện)
         if (!_homeLoaded) _ = LoadHome();
@@ -1008,14 +1009,72 @@ public partial class DashboardWindow : Window
         card.Child = sp;
         CardFx(card);
         card.MouseLeftButtonUp += (_, _) => PlayShown(s);
-        var cm = new ContextMenu();
-        var miPlay = new MenuItem { Header = "Phát ngay" };
-        miPlay.Click += (_, _) => PlayShown(s);
-        var miQ = new MenuItem { Header = "Thêm vào hàng đợi" };
-        miQ.Click += (_, _) => { MusicPlayer.Enqueue(s); SetStatus($"Đã thêm vào hàng đợi · {s.Title}"); };
-        cm.Items.Add(miPlay); cm.Items.Add(miQ);
-        card.ContextMenu = cm;
+        card.ContextMenu = BuildSongContextMenu(s, () => PlayShown(s), onUnliked: () =>
+        {
+            if (_libraryMode == "liked" && card.Parent is Panel p) p.Children.Remove(card);
+        });
         return card;
+    }
+
+    private static TextBlock MenuIcon(string glyph) => new()
+    {
+        Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 14,
+        Foreground = (Brush)Application.Current.Resources["MutedBrush"], VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private ContextMenu BuildSongContextMenu(YtmSong s, Action? onPlay = null, int queueIndex = -1, Action? onUnliked = null)
+    {
+        var cm = new ContextMenu();
+        var miPlay = new MenuItem { Header = "Phát ngay", Icon = MenuIcon("\uE768") };
+        miPlay.Click += (_, _) => { if (onPlay is not null) onPlay(); else MusicPlayer.PlaySongs(new List<YtmSong> { s }, 0); };
+        cm.Items.Add(miPlay);
+
+        if (queueIndex < 0)
+        {
+            var miQ = new MenuItem { Header = "Thêm vào hàng đợi", Icon = MenuIcon("\uE710") };
+            miQ.Click += (_, _) => { MusicPlayer.Enqueue(s); SetStatus($"Đã thêm vào hàng đợi · {s.Title}"); };
+            cm.Items.Add(miQ);
+        }
+
+        if (!string.IsNullOrEmpty(s.VideoId))
+        {
+            var miLike = new MenuItem { Header = "Yêu thích", Icon = MenuIcon("\uE735") };
+            cm.Opened += (_, _) =>
+            {
+                bool liked = YtmClient.IsKnownLiked(s.VideoId);
+                miLike.Header = liked ? "Bỏ thích" : "Yêu thích";
+                miLike.Icon = MenuIcon(liked ? "\uEB52" : "\uE735");
+                miLike.IsEnabled = YtmClient.Session is { HasAuth: true };
+            };
+            miLike.Click += async (_, _) =>
+            {
+                if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy đăng nhập Google để thích bài"); return; }
+                bool target = !YtmClient.IsKnownLiked(s.VideoId);
+                YtmClient.MarkLiked(s.VideoId, target);
+                if (s.VideoId == MusicPlayer.CurrentVideoId) SetLikeButtons(target);
+                bool ok = await YtmClient.SetLikedAsync(s.VideoId, target);
+                if (!ok)
+                {
+                    YtmClient.MarkLiked(s.VideoId, !target);
+                    if (s.VideoId == MusicPlayer.CurrentVideoId) SetLikeButtons(!target);
+                    SetStatus("Không lưu được (thử lại)");
+                    return;
+                }
+                if (s.VideoId == MusicPlayer.CurrentVideoId) _heartQueriedFor = s.VideoId;
+                SetStatus(target ? $"Đã thích · {s.Title}" : $"Đã bỏ thích · {s.Title}");
+                if (!target) onUnliked?.Invoke();
+            };
+            cm.Items.Add(miLike);
+        }
+
+        if (queueIndex >= 0)
+        {
+            cm.Items.Add(new Separator());
+            var miRm = new MenuItem { Header = "Xoá khỏi hàng đợi", Icon = MenuIcon("\uE74D") };
+            miRm.Click += (_, _) => MusicPlayer.RemoveFromQueue(queueIndex);
+            cm.Items.Add(miRm);
+        }
+        return cm;
     }
     private void PlayShown(YtmSong s)
     {
@@ -1149,9 +1208,10 @@ public partial class DashboardWindow : Window
         // Pixel-scrolling horizontal strip (predictable arrow distance + smooth wheel; cards capped + lazy art for perf).
         var sv = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 2, 0, 4), CanContentScroll = false };
         var strip = new StackPanel { Orientation = Orientation.Horizontal };
+        bool isLikedShelf = row.Title.Contains("thích", StringComparison.OrdinalIgnoreCase) || row.Title.Contains("liked", StringComparison.OrdinalIgnoreCase);
         var rowSongs = row.Cards.Where(x => x.VideoId is { Length: 11 })
             .Select(x => new YtmSong(x.VideoId, x.Title, x.Subtitle, "", "", x.ThumbUrl)).ToList();
-        foreach (var c in row.Cards.Take(18)) strip.Children.Add(BuildFeedCard(c, rowSongs));
+        foreach (var c in row.Cards.Take(18)) strip.Children.Add(BuildFeedCard(c, rowSongs, removeOnUnlike: isLikedShelf));
         if (!string.IsNullOrEmpty(row.Token))
         {
             var more = new Button { Content = "＋ Xem thêm", Style = (Style)Application.Current.Resources["GhostBtn"], Width = 150, Height = 200, Margin = new Thickness(0, 0, 16, 6), VerticalAlignment = VerticalAlignment.Top };
@@ -1197,7 +1257,7 @@ public partial class DashboardWindow : Window
         return panel;
     }
 
-    private Border BuildFeedCard(YtmCard c, List<YtmSong>? contextSongs = null)
+    private Border BuildFeedCard(YtmCard c, List<YtmSong>? contextSongs = null, bool removeOnUnlike = false)
     {
         var card = new Border { Width = 176, Margin = new Thickness(0, 0, 16, 6), Cursor = Cursors.Hand };
         var sp = new StackPanel();
@@ -1229,6 +1289,22 @@ public partial class DashboardWindow : Window
         CardFx(card);
         var captured = c;
         card.MouseLeftButtonUp += async (_, _) => await OpenCard(captured, contextSongs);
+        if (captured.VideoId is { Length: 11 })
+        {
+            var song = new YtmSong(captured.VideoId, captured.Title, captured.Subtitle, "", "", captured.ThumbUrl);
+            card.ContextMenu = BuildSongContextMenu(song, () => _ = OpenCard(captured, contextSongs), onUnliked: removeOnUnlike ? () =>
+            {
+                if (card.Parent is Panel p) p.Children.Remove(card);
+            } : null);
+        }
+        else if (!string.IsNullOrEmpty(captured.BrowseId))
+        {
+            var cm = new ContextMenu();
+            var miOpen = new MenuItem { Header = "Mở", Icon = MenuIcon("\uE8A7") };
+            miOpen.Click += async (_, _) => await OpenCard(captured, contextSongs);
+            cm.Items.Add(miOpen);
+            card.ContextMenu = cm;
+        }
         return card;
     }
 
@@ -1386,10 +1462,7 @@ public partial class DashboardWindow : Window
         row.MouseLeave += (_, _) => rowBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(System.Windows.Media.Colors.Transparent, TimeSpan.FromMilliseconds(180)));
         PressFx(row);
         row.MouseLeftButtonUp += (_, _) => PlayShown(s);
-        var rcm = new ContextMenu();
-        var rPlay = new MenuItem { Header = "Phát ngay" }; rPlay.Click += (_, _) => PlayShown(s);
-        rcm.Items.Add(rPlay);
-        row.ContextMenu = rcm;
+        row.ContextMenu = BuildSongContextMenu(s, () => PlayShown(s));
         return row;
     }
 
@@ -1558,8 +1631,9 @@ public partial class DashboardWindow : Window
     }
 
     // ---------------- library ----------------
-    private async void MLiked_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.LikedAsync(), "Yêu thích");
-    private async void MHistory2_Click(object sender, RoutedEventArgs e) => await LoadPersonal(() => YtmClient.HistoryAsync(), "Lịch sử");
+    private string _libraryMode = "";
+    private async void MLiked_Click(object sender, RoutedEventArgs e) { _libraryMode = "liked"; await LoadPersonal(() => YtmClient.LikedAsync(), "Yêu thích"); }
+    private async void MHistory2_Click(object sender, RoutedEventArgs e) { _libraryMode = "history"; await LoadPersonal(() => YtmClient.HistoryAsync(), "Lịch sử"); }
     private int _libSeq;
     private async Task LoadPersonal(Func<Task<List<YtmSong>>> f, string label)
     {
@@ -1578,9 +1652,9 @@ public partial class DashboardWindow : Window
     }
 
     // ---- library: playlists / albums / artists as card grids ----
-    private async void MPlaylists_Click(object sender, RoutedEventArgs e) => await LoadLibraryCards("FEmusic_liked_playlists", "Playlist");
-    private async void MAlbums_Click(object sender, RoutedEventArgs e) => await LoadLibraryCards("FEmusic_liked_albums", "Album");
-    private async void MArtists_Click(object sender, RoutedEventArgs e) => await LoadLibraryCards("FEmusic_library_corpus_artists", "Nghệ sĩ");
+    private async void MPlaylists_Click(object sender, RoutedEventArgs e) { _libraryMode = "playlists"; await LoadLibraryCards("FEmusic_liked_playlists", "Playlist"); }
+    private async void MAlbums_Click(object sender, RoutedEventArgs e) { _libraryMode = "albums"; await LoadLibraryCards("FEmusic_liked_albums", "Album"); }
+    private async void MArtists_Click(object sender, RoutedEventArgs e) { _libraryMode = "artists"; await LoadLibraryCards("FEmusic_library_corpus_artists", "Nghệ sĩ"); }
     private async Task LoadLibraryCards(string browseId, string label)
     {
         if (YtmClient.Session is not { HasAuth: true }) { SetStatus("Hãy đăng nhập Google trước"); return; }
@@ -1900,6 +1974,7 @@ public partial class DashboardWindow : Window
                 Cursor = Cursors.Hand, Child = grid,
             };
             row.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject d && FindButton(d) is null) MusicPlayer.PlayYt(idx); };
+            row.ContextMenu = BuildSongContextMenu(list[i], () => MusicPlayer.PlayYt(idx), queueIndex: idx);
             QueueList.Items.Add(row);
         }
     }
