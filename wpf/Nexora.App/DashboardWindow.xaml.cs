@@ -1346,7 +1346,7 @@ public partial class DashboardWindow : Window
         if (!string.IsNullOrEmpty(c.BrowseId))
         {
             // Artist channels are "UC…"; albums ("MPRE…") and playlists ("PL/VL/RD…") render as a track page.
-            if (c.BrowseId.StartsWith("UC")) await ShowArtistPage(c.BrowseId, c.Title);
+            if (c.BrowseId.StartsWith("UC")) await ShowArtistPage(c.BrowseId, c.Title, c.ThumbUrl);
             else await ShowAlbumPage(c.BrowseId, c.Title);
         }
     }
@@ -1367,7 +1367,7 @@ public partial class DashboardWindow : Window
         return b;
     }
 
-    private async Task ShowArtistPage(string browseId, string fallbackName)
+    private async Task ShowArtistPage(string browseId, string fallbackName, string fallbackThumb = "")
     {
         int seq = ++_detailSeq;
         ShowPanel("detail");
@@ -1378,7 +1378,8 @@ public partial class DashboardWindow : Window
         if (seq != _detailSeq) return;
         AppLog.Log($"artist {browseId} -> name='{artist?.Name}' rows={artist?.Rows.Count ?? -1}");
         if (artist is null) { DetailPanel.Children.Add(EmptyState("Trống", "Không mở được trang nghệ sĩ.")); SetStatus("Không mở được"); return; }
-        DetailPanel.Children.Add(BuildDetailHeader(artist.Name, artist.Subtitle, artist.ThumbUrl, null, null));
+        string thumb = !string.IsNullOrEmpty(artist.ThumbUrl) ? artist.ThumbUrl : fallbackThumb;
+        DetailPanel.Children.Add(BuildDetailHeader(artist.Name, artist.Subtitle, thumb, null, null));
         foreach (var row in artist.Rows) DetailPanel.Children.Add(BuildShelfRow(row));
         SetStatus(artist.Name);
     }
@@ -1619,13 +1620,17 @@ public partial class DashboardWindow : Window
         SearchPanel.Children.Add(BuildSearchChips(null));
         try
         {
-            var results = await YtmClient.SearchAsync(q);
+            // Use SearchCardsAsync(q, null) so Artists/Albums/Playlists keep their BrowseId and open
+            // their detail pages instead of being mis-parsed as playable songs by SearchAsync.
+            var cards = await YtmClient.SearchCardsAsync(q, null);
             if (seq != _searchSeq) return;
-            var host = new StackPanel();
-            RenderSongs(host, results);
-            SearchPanel.Children.Add(host);
-            SetStatus(results.Count > 0 ? $"{results.Count} kết quả" : "Không tìm thấy");
-            AppLog.Log($"search '{q}' -> {results.Count} results");
+            var songContext = cards.Where(x => x.VideoId is { Length: 11 })
+                .Select(x => new YtmSong(x.VideoId, x.Title, x.Subtitle, "", "", x.ThumbUrl)).ToList();
+            var wrap = new WrapPanel();
+            foreach (var c in cards) wrap.Children.Add(BuildFeedCard(c, songContext));
+            SearchPanel.Children.Add(wrap);
+            SetStatus(cards.Count > 0 ? $"{cards.Count} kết quả" : "Không tìm thấy");
+            AppLog.Log($"search '{q}' -> {cards.Count} cards");
         }
         catch (Exception ex) { if (seq != _searchSeq) return; AppLog.Error("DoYtSearch", ex); SetStatus("Lỗi tìm kiếm (kiểm tra mạng)"); }
     }

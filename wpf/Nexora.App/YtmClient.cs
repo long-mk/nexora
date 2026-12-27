@@ -1230,6 +1230,24 @@ public static class YtmClient
         return "";
     }
 
+    private static string BestThumb(JsonElement el)
+    {
+        // Prefer the last (highest-res) thumbnail url from musicThumbnailRenderer / thumbnails arrays.
+        string best = "";
+        foreach (var arr in FindAll(el, "thumbnails"))
+        {
+            if (arr.ValueKind != JsonValueKind.Array) continue;
+            foreach (var item in arr.EnumerateArray())
+                if (item.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
+                {
+                    var s = u.GetString() ?? "";
+                    if (s.StartsWith("http")) best = s;
+                }
+            if (!string.IsNullOrEmpty(best)) return best;
+        }
+        return FirstThumb(el);
+    }
+
     public static async Task<YtmArtist?> ArtistPageAsync(string browseId, CancellationToken ct = default)
     {
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = browseId };
@@ -1239,11 +1257,13 @@ public static class YtmClient
             var root = doc.RootElement;
             CaptureVisitor(root);
             string name = "", sub = "", thumb = "";
-            foreach (var hk in new[] { "musicResponsiveHeaderRenderer", "musicVisualHeaderRenderer", "musicImmersiveHeaderRenderer" })
+            foreach (var hk in new[] { "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicResponsiveHeaderRenderer" })
                 foreach (var h in FindAll(root, hk))
                 {
-                    name = HeaderTitle(h);
-                    if (!string.IsNullOrEmpty(name)) { sub = SecondRun(h, "subtitle"); thumb = FirstThumb(h); break; }
+                    if (string.IsNullOrEmpty(name)) name = HeaderTitle(h);
+                    if (string.IsNullOrEmpty(sub)) sub = SecondRun(h, "subtitle");
+                    if (string.IsNullOrEmpty(thumb)) thumb = BestThumb(h);
+                    if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(thumb)) break;
                 }
             var rows = new List<YtmRow>();
             CollectRows(root, rows, new HashSet<string>());
@@ -1340,6 +1360,39 @@ public static class YtmClient
     {
         var cards = new List<YtmCard>();
         var seen = new HashSet<string>();
+
+        // 1) Top result card (e.g. searching an artist name puts musicCardShelfRenderer first).
+        foreach (var mcs in FindAll(root, "musicCardShelfRenderer"))
+        {
+            string title = Run0(mcs, "title");
+            string sub = Run0(mcs, "subtitle");
+            string vid = "", bid = "", prm = "";
+            if (mcs.TryGetProperty("title", out var tt) && tt.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var r in runs.EnumerateArray())
+                {
+                    if (!r.TryGetProperty("navigationEndpoint", out var rep) || rep.ValueKind != JsonValueKind.Object) continue;
+                    if (rep.TryGetProperty("browseEndpoint", out var rbe) && rbe.ValueKind == JsonValueKind.Object)
+                    {
+                        if (rbe.TryGetProperty("browseId", out var b) && b.ValueKind == JsonValueKind.String) bid = b.GetString() ?? "";
+                        if (rbe.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.String) prm = p.GetString() ?? "";
+                        break;
+                    }
+                    if (rep.TryGetProperty("watchEndpoint", out var rwe) && rwe.ValueKind == JsonValueKind.Object
+                        && rwe.TryGetProperty("videoId", out var v) && v.ValueKind == JsonValueKind.String)
+                    { vid = v.GetString() ?? ""; break; }
+                }
+            }
+            if (!string.IsNullOrEmpty(title) && (!string.IsNullOrEmpty(vid) || !string.IsNullOrEmpty(bid)))
+            {
+                string key = !string.IsNullOrEmpty(bid) ? "b:" + bid : "v:" + vid;
+                if (seen.Add(key))
+                    cards.Add(new YtmCard(title, sub, bid.StartsWith("UC") ? "" : vid, bid, prm, UpgradeThumb(BestThumb(mcs), vid)));
+            }
+        }
+
+        // 2) Standard search rows: trust top-level navigationEndpoint (browseId for artist/album/playlist,
+        //    watchEndpoint/playlistItemData for songs). Never treat an artist ("UC...") as a playable song.
         foreach (var el in FindAll(root, "musicResponsiveListItemRenderer"))
         {
             if (!seen.Add(ItemKey(el))) continue;
@@ -1354,6 +1407,8 @@ public static class YtmClient
                     if (be.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.String) prm = p.GetString() ?? "";
                 }
             }
+            // Artist/album/playlist rows have browseId; don't let nested menu videoIds turn them into songs.
+            if (!string.IsNullOrEmpty(bid)) vid = "";
             // Song rows carry the id in playlistItemData.videoId (their navigationEndpoint is often empty).
             if (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid)
                 && el.TryGetProperty("playlistItemData", out var pid) && pid.ValueKind == JsonValueKind.Object
@@ -1365,7 +1420,7 @@ public static class YtmClient
             string title = texts.Count > 0 ? texts[0] : "";
             string sub = texts.Count > 1 ? string.Join(" · ", texts.GetRange(1, Math.Min(2, texts.Count - 1))) : "";
             if (string.IsNullOrEmpty(title) || (string.IsNullOrEmpty(vid) && string.IsNullOrEmpty(bid))) continue;
-            cards.Add(new YtmCard(title, sub, vid, bid, prm, UpgradeThumb(FirstThumb(el), vid)));
+            cards.Add(new YtmCard(title, sub, vid, bid, prm, UpgradeThumb(BestThumb(el), vid)));
             if (cards.Count >= 30) break;
         }
         foreach (var tr in FindAll(root, "musicTwoRowItemRenderer"))
