@@ -878,7 +878,7 @@ public partial class DashboardWindow : Window
         MusicGate.Visibility = _entered ? Visibility.Collapsed : Visibility.Visible;
     }
     private void MGuest_Click(object sender, RoutedEventArgs e) { _entered = true; ApplyGate(); _homeLoaded = false; _allShown.Clear(); _ = LoadHome(); SetStatus("Đang ở chế độ khách — một số gợi ý cần đăng nhập."); }
-    private void MRefresh_Click(object sender, RoutedEventArgs e) { _homeLoaded = false; _ = LoadHome(); }
+    private void MRefresh_Click(object sender, RoutedEventArgs e) { _homeLoaded = false; _ = LoadHome(_activeChipParams); }
 
     private static string FmtTs(TimeSpan t) =>
         t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
@@ -1674,7 +1674,7 @@ public partial class DashboardWindow : Window
         if (filter == YtmClient.SearchFilters.Songs)
         {
             // Songs: render as a playable list (clicking plays the whole filtered set, like the default search).
-            var songs = cards.Where(c => !string.IsNullOrEmpty(c.VideoId))
+            var songs = cards.Where(c => c.VideoId is { Length: 11 })
                              .Select(c => new YtmSong(c.VideoId, c.Title, c.Subtitle, "", "", c.ThumbUrl)).ToList();
             var host = new StackPanel();
             RenderSongs(host, songs);
@@ -1697,7 +1697,7 @@ public partial class DashboardWindow : Window
         if (!MusicPlayer.UsingYouTube || MusicPlayer.YtResults.Count == 0) { SetStatus("Hàng đợi không có bài từ YouTube Music"); return; }
         var ids = new List<string>();
         var seen = new HashSet<string>();
-        foreach (var s in MusicPlayer.YtResults) if (!string.IsNullOrEmpty(s.VideoId) && seen.Add(s.VideoId)) ids.Add(s.VideoId);
+        foreach (var s in MusicPlayer.YtResults) if (s.VideoId is { Length: 11 } && seen.Add(s.VideoId)) ids.Add(s.VideoId);
         if (ids.Count == 0) { SetStatus("Hàng đợi không có bài hợp lệ"); return; }
         var name = ThemedDialog.Prompt(this, "Lưu thành playlist", $"Tạo playlist mới với {ids.Count} bài đang trong hàng đợi.", "Playlist của tôi", "Lưu", "Huỷ");
         if (string.IsNullOrWhiteSpace(name)) return;

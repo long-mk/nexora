@@ -212,15 +212,19 @@ public partial class IslandWindow : Window
         else SetState();
     }
 
+    private string CurrentSectionName() =>
+        (_section >= 0 && _section < Sections.Count) ? Sections[_section] : (Sections.Count > 0 ? Sections[0] : "Clock");
+
     private void Tick()
     {
         long ms = CoreNative.NowUnixMs();
         var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
-        if (_expanded && (Sections[_section] == "System" || Sections[_section] == "Clock")) RenderSection();
-        if (_expanded && Sections[_section] == "Music") UpdateMusicSeek();
+        string curSec = CurrentSectionName();
+        if (_expanded && (curSec == "System" || curSec == "Clock")) RenderSection();
+        if (_expanded && curSec == "Music") UpdateMusicSeek();
 
         int unread = 0;
-        try { unread = JsonDocument.Parse(CoreNative.Call("notifications.unread")).RootElement.GetInt32(); }
+        try { using var udoc = JsonDocument.Parse(CoreNative.Call("notifications.unread")); unread = udoc.RootElement.GetInt32(); }
         catch { }
 
         bool active = MusicPlayer.IsPlaying || ProdScheduler.TimerRunning || ProdScheduler.PomoRunning || unread > 0;
@@ -688,7 +692,7 @@ public partial class IslandWindow : Window
 
     private void UpdateHeader()
     {
-        string name = Sections[_section];
+        string name = CurrentSectionName();
         SectionName.Text = name;
         SectionGlyph.Text = SectionGlyphs.TryGetValue(name, out var g) ? g : "\uE823";
     }
@@ -699,7 +703,7 @@ public partial class IslandWindow : Window
         _mSeek = null; _mNow = null; _mTotal = null; _mDragging = false;
         _eqBars.Clear();
         SectionBody.Children.Clear();
-        string name = Sections[_section];
+        string name = CurrentSectionName();
         switch (name)
         {
             case "Clock":

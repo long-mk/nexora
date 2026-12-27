@@ -529,7 +529,7 @@ public static class YtmClient
             var s = ParseItem(rl);
             if (s is not null && !string.IsNullOrEmpty(s.VideoId))
             {
-                var th = string.IsNullOrEmpty(s.ThumbUrl) ? FirstThumb(rl) : s.ThumbUrl;
+                var th = string.IsNullOrEmpty(s.ThumbUrl) ? BestThumb(rl) : s.ThumbUrl;
                 cards.Add(new YtmCard(s.Title, s.Artist, s.VideoId, "", "", UpgradeThumb(th, s.VideoId)));
             }
         }
@@ -555,12 +555,14 @@ public static class YtmClient
             ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).ConfigureAwait(false);
         var root = doc.RootElement;
         var cards = new List<YtmCard>();
+        var seen = new HashSet<string>();
         foreach (var muti in FindAll(root, "muteableMusicTwoRowItemRenderer"))
         {
+            if (!seen.Add(ItemKey(muti))) continue;
             var c = CardFromTwoRow(muti);
             if (c is not null) cards.Add(c);
         }
-        if (cards.Count == 0) cards = ParseCards(root, new HashSet<string>());
+        if (cards.Count == 0) cards = ParseCards(root, seen);
         return (cards, ContinuationToken(root));
     }
 
@@ -669,10 +671,27 @@ public static class YtmClient
     }
     private static string ItemKey(JsonElement el)
     {
-        string vid = FirstString(el, "videoId");
-        if (!string.IsNullOrEmpty(vid)) return "v:" + vid;
-        string bid = FirstString(el, "browseId");
-        if (!string.IsNullOrEmpty(bid)) return "b:" + bid;
+        // Prefer top-level navigationEndpoint so artist/album/playlist rows with nested menu videoIds
+        // never collide with each other or with songs.
+        if (el.TryGetProperty("navigationEndpoint", out var ep) && ep.ValueKind == JsonValueKind.Object)
+        {
+            if (ep.TryGetProperty("browseEndpoint", out var be) && be.ValueKind == JsonValueKind.Object
+                && be.TryGetProperty("browseId", out var b) && b.ValueKind == JsonValueKind.String)
+            { var bid = b.GetString(); if (!string.IsNullOrEmpty(bid)) return "b:" + bid; }
+            if (ep.TryGetProperty("watchEndpoint", out var we) && we.ValueKind == JsonValueKind.Object
+                && we.TryGetProperty("videoId", out var v) && v.ValueKind == JsonValueKind.String)
+            { var vid = v.GetString(); if (!string.IsNullOrEmpty(vid)) return "v:" + vid; }
+            if (ep.TryGetProperty("watchPlaylistEndpoint", out var wpe) && wpe.ValueKind == JsonValueKind.Object
+                && wpe.TryGetProperty("playlistId", out var p) && p.ValueKind == JsonValueKind.String)
+            { var plid = p.GetString(); if (!string.IsNullOrEmpty(plid)) return "p:" + plid; }
+        }
+        if (el.TryGetProperty("playlistItemData", out var pid) && pid.ValueKind == JsonValueKind.Object
+            && pid.TryGetProperty("videoId", out var pv) && pv.ValueKind == JsonValueKind.String)
+        { var vid2 = pv.GetString(); if (!string.IsNullOrEmpty(vid2)) return "v:" + vid2; }
+        string fallbackVid = FirstString(el, "videoId");
+        if (!string.IsNullOrEmpty(fallbackVid)) return "v:" + fallbackVid;
+        string fallbackBid = FirstString(el, "browseId");
+        if (!string.IsNullOrEmpty(fallbackBid)) return "b:" + fallbackBid;
         return "t:" + Run0(el, "title");
     }
 
