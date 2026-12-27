@@ -886,13 +886,24 @@ public partial class DashboardWindow : Window
     private void SetStatus(string s) => MSearchStatus.Text = s;
 
     // ---------------- tabs ----------------
+    private string _currentPanel = "home";
+    private string _prevPanel = "home";
     private void Tab_Checked(object sender, RoutedEventArgs e)
     {
         if (HomePanel is null) return;
         ShowPanel((string)((RadioButton)sender).Tag);
     }
+    private void Tab_Click(object sender, RoutedEventArgs e)
+    {
+        if (HomePanel is null || sender is not RadioButton rb) return;
+        string tag = (string)rb.Tag;
+        if (_currentPanel == "detail") ShowPanel(tag);
+    }
     private void ShowPanel(string tag)
     {
+        if (tag != "detail" && _currentPanel != tag) _prevPanel = _currentPanel;
+        else if (tag == "detail" && _currentPanel != "detail") _prevPanel = _currentPanel;
+        _currentPanel = tag;
         var target = tag switch { "search" => SearchPanel, "library" => LibraryPanel, "detail" => DetailPanel, _ => (Panel)HomePanel };
         foreach (var p in new Panel[] { HomePanel, SearchPanel, LibraryPanel, DetailPanel })
         {
@@ -900,6 +911,7 @@ public partial class DashboardWindow : Window
             else { p.Opacity = 0; p.Visibility = Visibility.Collapsed; }
         }
     }
+    private void GoBackFromDetail() => ShowPanel(string.IsNullOrEmpty(_prevPanel) || _prevPanel == "detail" ? "home" : _prevPanel);
     private static void Fade(FrameworkElement el, double to)
         => el.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(240)));
 
@@ -1103,9 +1115,11 @@ public partial class DashboardWindow : Window
     // ---------------- home (Aeri-style: chips + song list + playlist cards) ----------------
     private readonly HashSet<string> _homeShelfTitles = new(StringComparer.OrdinalIgnoreCase);
     private int _homeLoadSeq;
+    private string? _activeChipParams;
     private async Task LoadHome(string? chipParams = null)
     {
         _homeLoaded = true;
+        _activeChipParams = chipParams;
         int loadSeq = ++_homeLoadSeq;
         ShowPanel("home");
         MusicGate.Visibility = Visibility.Collapsed; // home is showing → never leave the gate overlapping
@@ -1338,12 +1352,30 @@ public partial class DashboardWindow : Window
     }
 
     // ---- artist / album detail pages (rendered into DetailPanel) ----
+    private int _detailSeq;
+    private Button BuildBackButton()
+    {
+        var b = new Button
+        {
+            Content = "← Quay lại",
+            Style = (Style)Application.Current.Resources["GhostBtn"],
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 12),
+        };
+        b.Click += (_, _) => GoBackFromDetail();
+        PressFx(b);
+        return b;
+    }
+
     private async Task ShowArtistPage(string browseId, string fallbackName)
     {
+        int seq = ++_detailSeq;
         ShowPanel("detail");
         DetailPanel.Children.Clear();
+        DetailPanel.Children.Add(BuildBackButton());
         SetStatus($"Đang mở “{fallbackName}”…");
         var artist = await YtmClient.ArtistPageAsync(browseId);
+        if (seq != _detailSeq) return;
         AppLog.Log($"artist {browseId} -> name='{artist?.Name}' rows={artist?.Rows.Count ?? -1}");
         if (artist is null) { DetailPanel.Children.Add(EmptyState("Trống", "Không mở được trang nghệ sĩ.")); SetStatus("Không mở được"); return; }
         DetailPanel.Children.Add(BuildDetailHeader(artist.Name, artist.Subtitle, artist.ThumbUrl, null, null));
@@ -1353,23 +1385,29 @@ public partial class DashboardWindow : Window
 
     private async Task ShowAlbumPage(string browseId, string fallbackTitle)
     {
+        int seq = ++_detailSeq;
         ShowPanel("detail");
         DetailPanel.Children.Clear();
+        DetailPanel.Children.Add(BuildBackButton());
         SetStatus($"Đang mở “{fallbackTitle}”…");
         var album = await YtmClient.AlbumPageAsync(browseId);
+        if (seq != _detailSeq) return;
         AppLog.Log($"album {browseId} -> title='{album?.Title}' songs={album?.Songs.Count ?? -1}");
         if (album is null || album.Songs.Count == 0) { DetailPanel.Children.Add(EmptyState("Trống", "Không có bài trong mục này.")); SetStatus("Trống"); return; }
         _allShown = album.Songs;
         var songs = album.Songs;
-        DetailPanel.Children.Add(BuildDetailHeader(album.Title, album.Artist, album.ThumbUrl, "Phát tất cả", () => { _allShown = songs; MusicPlayer.PlaySongs(songs, 0); }));
+        DetailPanel.Children.Add(BuildDetailHeader(
+            album.Title, album.Artist, album.ThumbUrl,
+            "Phát tất cả", () => { _allShown = songs; MusicPlayer.PlaySongs(songs, 0); },
+            "Thêm vào hàng đợi", () => { MusicPlayer.EnqueueRange(songs); SetStatus($"Đã thêm {songs.Count} bài vào hàng đợi"); }));
         var list = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
         foreach (var s in songs) list.Children.Add(BuildSongRow(s));
         DetailPanel.Children.Add(list);
         SetStatus($"{album.Title} · {songs.Count} bài");
     }
 
-    // A detail header: big cover + title + subtitle + optional primary action (e.g. "Phát tất cả").
-    private Border BuildDetailHeader(string title, string subtitle, string thumbUrl, string? actionLabel, Action? onAction)
+    // A detail header: big cover + title + subtitle + optional primary/secondary actions.
+    private Border BuildDetailHeader(string title, string subtitle, string thumbUrl, string? actionLabel, Action? onAction, string? secondaryLabel = null, Action? onSecondary = null)
     {
         var g = new Grid { Margin = new Thickness(0, 4, 0, 8) };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1384,12 +1422,24 @@ public partial class DashboardWindow : Window
         var tt = new TextBlock { Text = title, FontSize = 30, FontWeight = FontWeights.Bold, Foreground = (Brush)FindResource("FgBrush"), TextWrapping = TextWrapping.Wrap }; Ref(tt, TextBlock.ForegroundProperty, "FgBrush");
         sp.Children.Add(tt);
         if (!string.IsNullOrEmpty(subtitle)) { var sst = new TextBlock { Text = subtitle, FontSize = 14, Foreground = (Brush)FindResource("MutedBrush"), Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap }; Ref(sst, TextBlock.ForegroundProperty, "MutedBrush"); sp.Children.Add(sst); }
-        if (onAction is not null)
+        if (onAction is not null || onSecondary is not null)
         {
-            var pb = new Button { Content = actionLabel ?? "Phát", Style = (Style)Application.Current.Resources["PrimaryBtn"], HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 16, 0, 0) };
-            pb.Click += (_, _) => onAction();
-            PressFx(pb);
-            sp.Children.Add(pb);
+            var actRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 16, 0, 0) };
+            if (onAction is not null)
+            {
+                var pb = new Button { Content = actionLabel ?? "Phát", Style = (Style)Application.Current.Resources["PrimaryBtn"] };
+                pb.Click += (_, _) => onAction();
+                PressFx(pb);
+                actRow.Children.Add(pb);
+            }
+            if (onSecondary is not null)
+            {
+                var sb = new Button { Content = secondaryLabel ?? "Thêm", Style = (Style)Application.Current.Resources["GhostBtn"], Margin = new Thickness(onAction is not null ? 10 : 0, 0, 0, 0) };
+                sb.Click += (_, _) => onSecondary();
+                PressFx(sb);
+                actRow.Children.Add(sb);
+            }
+            sp.Children.Add(actRow);
         }
         Grid.SetColumn(sp, 1); g.Children.Add(sp);
         return new Border { Child = g, Margin = new Thickness(0, 0, 0, 4) };
@@ -1426,7 +1476,13 @@ public partial class DashboardWindow : Window
     {
         var b = new Button { Content = c.Title, Margin = new Thickness(0, 0, 8, 8), Cursor = Cursors.Hand, FontWeight = FontWeights.SemiBold };
         b.Style = (Style)PageMusic.Resources["ChipBtn"];
-        b.Click += (_, _) => _ = LoadHome(string.IsNullOrEmpty(c.Params) ? null : c.Params);
+        bool isActive = !string.IsNullOrEmpty(c.Params) && c.Params == _activeChipParams;
+        if (isActive) { b.Background = (Brush)FindResource("AccentBrush"); b.Foreground = (Brush)FindResource("OnAccentBrush"); }
+        b.Click += (_, _) =>
+        {
+            string? next = isActive ? null : (string.IsNullOrEmpty(c.Params) ? null : c.Params);
+            _ = LoadHome(next);
+        };
         PressFx(b);
         return b;
     }
@@ -1474,9 +1530,17 @@ public partial class DashboardWindow : Window
         if (e.Key == Key.Enter) { SuggestPopup.IsOpen = false; await DoYtSearch(); }
         else if (e.Key == Key.Escape) SuggestPopup.IsOpen = false;
     }
+    private void MSearchClear_Click(object sender, RoutedEventArgs e)
+    {
+        MSearch.Text = "";
+        SuggestPopup.IsOpen = false;
+        MSearch.Focus();
+    }
     private void MSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (SearchPh is not null) SearchPh.Visibility = string.IsNullOrEmpty(MSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+        bool empty = string.IsNullOrEmpty(MSearch.Text);
+        if (SearchPh is not null) SearchPh.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (MSearchClear is not null) MSearchClear.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         if (string.IsNullOrWhiteSpace(MSearch.Text)) { SuggestPopup.IsOpen = false; return; }
         if (_suggestTimer is null)
         {
@@ -1534,7 +1598,9 @@ public partial class DashboardWindow : Window
         info.Children.Add(new TextBlock { Text = s.Artist, FontSize = 11, Foreground = (Brush)Application.Current.Resources["MutedBrush"], TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(info, 1); g.Children.Add(info);
         var song = s;
-        return SuggestRow(g, () => { SuggestPopup.IsOpen = false; MusicPlayer.PlaySongs(new List<YtmSong> { song }, 0); SetStatus($"Đang phát · {song.Title}"); });
+        var row = SuggestRow(g, () => { SuggestPopup.IsOpen = false; MusicPlayer.PlaySongs(new List<YtmSong> { song }, 0); SetStatus($"Đang phát · {song.Title}"); });
+        row.ContextMenu = BuildSongContextMenu(song, () => { SuggestPopup.IsOpen = false; MusicPlayer.PlaySongs(new List<YtmSong> { song }, 0); SetStatus($"Đang phát · {song.Title}"); });
+        return row;
     }
 
     private string _lastQuery = "";
@@ -1546,6 +1612,7 @@ public partial class DashboardWindow : Window
         _lastQuery = q;
         int seq = ++_searchSeq;
         SuggestPopup.IsOpen = false;
+        if (TabSearch is not null) TabSearch.IsChecked = true;
         ShowPanel("search");
         SetStatus("Đang tìm…");
         SearchPanel.Children.Clear();
@@ -1569,10 +1636,11 @@ public partial class DashboardWindow : Window
         var row = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
         void Chip(string label, string filter)
         {
+            bool isActive = active == label;
             var b = new Button { Content = label, Margin = new Thickness(0, 0, 8, 8), Cursor = Cursors.Hand, FontWeight = FontWeights.SemiBold };
             b.Style = (Style)PageMusic.Resources["ChipBtn"];
-            if (active == label) { b.Background = (Brush)FindResource("AccentBrush"); b.Foreground = (Brush)FindResource("OnAccentBrush"); }
-            b.Click += (_, _) => _ = RunSearchFilter(label, filter);
+            if (isActive) { b.Background = (Brush)FindResource("AccentBrush"); b.Foreground = (Brush)FindResource("OnAccentBrush"); }
+            b.Click += (_, _) => _ = isActive ? DoYtSearch() : RunSearchFilter(label, filter);
             PressFx(b);
             row.Children.Add(b);
         }
@@ -1587,6 +1655,7 @@ public partial class DashboardWindow : Window
     {
         if (string.IsNullOrEmpty(_lastQuery)) return;
         int seq = ++_searchSeq;
+        if (TabSearch is not null) TabSearch.IsChecked = true;
         ShowPanel("search");
         SetStatus($"Đang tìm {label.ToLower()}…");
         SearchPanel.Children.Clear();
@@ -1938,6 +2007,18 @@ public partial class DashboardWindow : Window
         if (ver == _qVer && cur == _qIndex) return; // unchanged → skip rebuild & avoid StringBuilder allocation
         _qVer = ver; _qIndex = cur;
         QueueList.Items.Clear();
+        if (list.Count == 0)
+        {
+            QueueList.Items.Add(new TextBlock
+            {
+                Text = "Hàng đợi trống",
+                Foreground = (Brush)FindResource("MutedBrush"),
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(12, 28, 12, 12),
+            });
+            return;
+        }
         for (int i = 0; i < list.Count; i++)
         {
             bool isCur = i == cur;
@@ -1955,16 +2036,16 @@ public partial class DashboardWindow : Window
             var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(btns, 1);
             var style = (Style)Application.Current.Resources["IconBtn"];
-            Button Mk(string glyph, string tip, int idx, Action act)
+            Button Mk(string glyph, string tip, bool enabled, Action act)
             {
-                var b = new Button { Content = glyph, ToolTip = tip, Width = 26, Height = 26, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Style = style, IsEnabled = idx >= 0 };
+                var b = new Button { Content = glyph, ToolTip = tip, Width = 26, Height = 26, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Style = style, IsEnabled = enabled };
                 b.Click += (_, _) => act();
                 return b;
             }
             int idx = i;
-            btns.Children.Add(Mk("\uE70E", "Lên", idx, () => MusicPlayer.MoveInQueue(idx, idx - 1)));
-            btns.Children.Add(Mk("\uE70D", "Xuống", idx, () => MusicPlayer.MoveInQueue(idx, idx + 1)));
-            btns.Children.Add(Mk("\uE74D", "Xóa", idx, () => MusicPlayer.RemoveFromQueue(idx)));
+            btns.Children.Add(Mk("\uE70E", "Lên", idx > 0, () => MusicPlayer.MoveInQueue(idx, idx - 1)));
+            btns.Children.Add(Mk("\uE70D", "Xuống", idx < list.Count - 1, () => MusicPlayer.MoveInQueue(idx, idx + 1)));
+            btns.Children.Add(Mk("\uE74D", "Xóa", true, () => MusicPlayer.RemoveFromQueue(idx)));
             grid.Children.Add(btns);
 
             var row = new Border
@@ -2667,10 +2748,27 @@ public partial class DashboardWindow : Window
         Focus();
     }
 
+    private void ClearQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (MusicPlayer.YtResults.Count == 0) return;
+        MusicPlayer.ClearQueue();
+        RenderQueue();
+        SetStatus("Đã xoá hàng đợi");
+    }
+
     private void Dash_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && KaraokeView.Visibility == Visibility.Visible) { CloseKaraoke_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
+        if (e.Key == Key.Escape && NowPlaying.Visibility == Visibility.Visible) { CloseNowPlaying_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
         if (e.Key == Key.Escape && _immersive) { ToggleImmersive(false); e.Handled = true; return; }
+        // Music playback shortcuts when not capturing hotkeys and not typing into a text input.
+        if (_capturingHk is null && _page == "music"
+            && e.OriginalSource is not System.Windows.Controls.Primitives.TextBoxBase)
+        {
+            if (e.Key == Key.Space) { MusicPlayer.Toggle(); e.Handled = true; return; }
+            if (e.Key == Key.Left && MusicPlayer.Duration.TotalSeconds > 0) { MusicPlayer.Seek(MusicPlayer.Position.TotalSeconds - 5); e.Handled = true; return; }
+            if (e.Key == Key.Right && MusicPlayer.Duration.TotalSeconds > 0) { MusicPlayer.Seek(MusicPlayer.Position.TotalSeconds + 5); e.Handled = true; return; }
+        }
         if (_capturingHk is null) return;
         if (e.Key == Key.Escape) { _capturingHk = null; HkHint.Visibility = Visibility.Collapsed; e.Handled = true; return; }
         if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt

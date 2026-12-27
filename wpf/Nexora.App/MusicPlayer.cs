@@ -638,6 +638,12 @@ public static class MusicPlayer
 
     public static void Prev()
     {
+        // Standard player UX: if past 3 seconds into the track, restart it instead of jumping back.
+        if (Position.TotalSeconds > 3.0 && (_out is not null || _ff is not null))
+        {
+            Seek(0);
+            return;
+        }
         if (UsingYouTube) { if (YtResults.Count > 0) PlayYt((YtIndex - 1 + YtResults.Count) % YtResults.Count); return; }
         if (Playlist.Count > 0) PlayIndex((Index - 1 + Playlist.Count) % Playlist.Count);
     }
@@ -693,6 +699,16 @@ public static class MusicPlayer
 
     /// Replace the YouTube queue with fresh search results and start from the top.
     public static void SetYouTubeResults(List<YtmSong> results) { YtResults = results; YtIndex = -1; UsingYouTube = results.Count > 0; QueueVersion++; }
+
+    /// Clear the entire YouTube queue and stop playback if currently playing from YouTube.
+    public static void ClearQueue()
+    {
+        YtResults.Clear();
+        YtIndex = -1;
+        QueueVersion++;
+        if (UsingYouTube) Stop();
+        else Raise();
+    }
 
     // ---- real queue: append / remove / reorder the play queue ----
     public static void Enqueue(YtmSong song) { YtResults.Add(song); UsingYouTube = true; if (YtIndex < 0) YtIndex = 0; QueueVersion++; Raise(); }

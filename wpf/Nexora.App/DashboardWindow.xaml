@@ -409,18 +409,19 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <RadioButton x:Name="TabHome" Content="Trang chủ" Style="{StaticResource TabPill}" GroupName="mtab" IsChecked="True" Checked="Tab_Checked" Tag="home"/>
-                                    <RadioButton Content="Tìm kiếm" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Tag="search"/>
-                                    <RadioButton Content="Thư viện" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Tag="library"/>
+                                    <RadioButton x:Name="TabHome" Content="Trang chủ" Style="{StaticResource TabPill}" GroupName="mtab" IsChecked="True" Checked="Tab_Checked" Click="Tab_Click" Tag="home"/>
+                                    <RadioButton x:Name="TabSearch" Content="Tìm kiếm" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Click="Tab_Click" Tag="search"/>
+                                    <RadioButton x:Name="TabLibrary" Content="Thư viện" Style="{StaticResource TabPill}" GroupName="mtab" Margin="8,0,0,0" Checked="Tab_Checked" Click="Tab_Click" Tag="library"/>
                                 </StackPanel>
-                                <Border x:Name="SearchBox" Grid.Column="1" Margin="20,0" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="22" Padding="14,0" Height="44" MaxWidth="520" HorizontalAlignment="Stretch">
+                                <Border x:Name="SearchBox" Grid.Column="1" Margin="20,0" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="22" Padding="14,0,8,0" Height="44" MaxWidth="520" HorizontalAlignment="Stretch">
                                     <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                                         <Grid Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
                                             <TextBox x:Name="MSearch" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource FgBrush}" FontSize="15" Padding="0" VerticalAlignment="Center" VerticalContentAlignment="Center" KeyDown="MSearch_KeyDown" TextChanged="MSearch_TextChanged" CaretBrush="{DynamicResource FgBrush}"/>
                                             <TextBlock x:Name="SearchPh" Text="Tìm bài hát, nghệ sĩ, album…" Foreground="{DynamicResource MutedBrush}" FontSize="15" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                         </Grid>
+                                        <Button x:Name="MSearchClear" Grid.Column="2" Content="&#xE711;" Style="{StaticResource IconT}" Width="30" Height="30" FontSize="11" ToolTip="Xoá tìm kiếm" Visibility="Collapsed" Click="MSearchClear_Click"/>
                                     </Grid>
                                 </Border>
                                 <Popup x:Name="SuggestPopup" PlacementTarget="{Binding ElementName=SearchBox}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" HorizontalOffset="20" VerticalOffset="4">
@@ -489,9 +490,12 @@
                             <Border x:Name="QueuePanel" Grid.Column="1" Width="300" Margin="18,0,0,0" Visibility="Collapsed"
                                     Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="16">
                                 <DockPanel>
-                                    <Grid DockPanel.Dock="Top" Margin="16,14,16,10">
+                                    <Grid DockPanel.Dock="Top" Margin="16,14,12,10">
                                         <TextBlock Text="Hàng đợi" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center"/>
-                                        <Button Content="Lưu playlist" Style="{StaticResource GhostBtn}" HorizontalAlignment="Right" Click="SaveQueue_Click" ToolTip="Lưu hàng đợi hiện tại thành playlist trên YouTube Music"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button Content="Lưu playlist" Style="{StaticResource GhostBtn}" Click="SaveQueue_Click" ToolTip="Lưu hàng đợi hiện tại thành playlist trên YouTube Music"/>
+                                            <Button Content="&#xE74D;" Style="{StaticResource IconT}" Width="32" Height="32" FontSize="14" Margin="4,0,0,0" Click="ClearQueue_Click" ToolTip="Xoá toàn bộ hàng đợi"/>
+                                        </StackPanel>
                                     </Grid>
                                     <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsControl x:Name="QueueList"/></ScrollViewer>
                                 </DockPanel>
