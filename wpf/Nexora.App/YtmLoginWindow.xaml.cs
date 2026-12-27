@@ -53,8 +53,9 @@ public partial class YtmLoginWindow : Window
     {
         try
         {
+            if (Web.CoreWebView2 is null) return;
             var cookies = await Web.CoreWebView2.CookieManager.GetCookiesAsync("https://music.youtube.com");
-            bool signedIn = cookies.Any(c => c.Name == "SAPISID" && !string.IsNullOrWhiteSpace(c.Value));
+            bool signedIn = cookies.Any(c => (c.Name == "SAPISID" || c.Name == "__Secure-1PAPISID") && !string.IsNullOrWhiteSpace(c.Value));
             if (signedIn) await SaveSession(cookies); // only fires once (guarded by _saving)
             else Status.Text = "Chưa đăng nhập — hoàn tất trong trang bên dưới.";
         }

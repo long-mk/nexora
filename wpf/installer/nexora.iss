@@ -4,7 +4,7 @@
 ;     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o wpf/publish/win-x64
 ; Then compile this script with ISCC.exe (Inno Setup 6):
 ;   ISCC.exe wpf/installer/nexora.iss
-; Output: wpf/installer/Output/Nexora-Setup-0.1.0.exe
+; Output: wpf/installer/Output/Nexora-Setup-1.0.0.exe
 
 #define MyAppName "NEXORA"
 #define MyAppVersion "1.0.0"

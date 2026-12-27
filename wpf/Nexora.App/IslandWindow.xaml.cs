@@ -126,7 +126,7 @@ public partial class IslandWindow : Window
         RebuildSections();          // sections from enabled modules (before restoring the saved one)
         ModuleManager.Changed += RefreshModules; // live-refresh when a module is toggled in the Dashboard
         Theme.Changed += () => Dispatcher.BeginInvoke(RenderSection); // re-render pill content on light/dark switch
-        YtmClient.SessionChanged += () => Dispatcher.BeginInvoke(() => { if (_expanded && Sections[_section] == "Music") { RenderSection(); Animate(ExpSize.w, ExpandedLength()); } }); // login/logout refreshes the pill Music section at once
+        YtmClient.SessionChanged += () => Dispatcher.BeginInvoke(() => { if (_expanded && _section >= 0 && _section < Sections.Count && Sections[_section] == "Music") { RenderSection(); Animate(ExpSize.w, ExpandedLength()); } }); // login/logout refreshes the pill Music section at once
         try { MediaSession.Init(new System.Windows.Interop.WindowInteropHelper(this).Handle); } catch { } // OS media keys + lock-screen transport
         LoadEdge();
         LoadSection();

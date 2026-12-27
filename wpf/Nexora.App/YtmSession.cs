@@ -107,9 +107,9 @@ public sealed class YtmSession
             var r = doc.RootElement;
             return new YtmSession
             {
-                Cookie = r.GetProperty("cookie").GetString() ?? "",
-                AuthUser = r.GetProperty("authUser").GetInt32(),
-                PageId = r.GetProperty("pageId").GetString(),
+                Cookie = r.TryGetProperty("cookie", out var ck) ? (ck.GetString() ?? "") : "",
+                AuthUser = r.TryGetProperty("authUser", out var au) && au.TryGetInt32(out var auv) ? auv : 0,
+                PageId = r.TryGetProperty("pageId", out var pid) && pid.ValueKind == JsonValueKind.String ? pid.GetString() : null,
                 Avatar = r.TryGetProperty("avatar", out var av) ? (av.GetString() ?? "") : "",
                 Name = r.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "") : "",
                 VisitorData = r.TryGetProperty("visitorData", out var vd) ? (vd.GetString() ?? "") : "",

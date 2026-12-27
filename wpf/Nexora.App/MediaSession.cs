@@ -46,21 +46,31 @@ public static class MediaSession
         if (d is null || d.CheckAccess()) Act(); else d.Invoke(Act);
     }
 
+    private static string _lastTitle = "", _lastArtist = "", _lastAlbum = "";
+    private static bool _lastHas, _lastPlaying;
+
     public static void Update()
     {
         if (!_ready || _smtc is null) return;
         try
         {
-            bool has = !string.IsNullOrEmpty(MusicPlayer.Title) && MusicPlayer.Title != "Không phát gì";
+            string title = MusicPlayer.Title ?? "";
+            string artist = string.IsNullOrEmpty(MusicPlayer.Artist) ? "NEXORA" : MusicPlayer.Artist;
+            string album = MusicPlayer.Album ?? "";
+            bool has = !string.IsNullOrEmpty(title) && title != "Không phát gì";
+            bool playing = MusicPlayer.IsPlaying;
+            if (has == _lastHas && playing == _lastPlaying && title == _lastTitle && artist == _lastArtist && album == _lastAlbum)
+                return; // skip redundant WinRT IPC on every 500ms timer tick
+            _lastHas = has; _lastPlaying = playing; _lastTitle = title; _lastArtist = artist; _lastAlbum = album;
             if (has)
             {
                 var d = _smtc.DisplayUpdater;
                 d.Type = MediaPlaybackType.Music;
-                d.MusicProperties.Title = MusicPlayer.Title;
-                d.MusicProperties.Artist = string.IsNullOrEmpty(MusicPlayer.Artist) ? "NEXORA" : MusicPlayer.Artist;
-                if (!string.IsNullOrEmpty(MusicPlayer.Album)) d.MusicProperties.AlbumTitle = MusicPlayer.Album;
+                d.MusicProperties.Title = title;
+                d.MusicProperties.Artist = artist;
+                if (!string.IsNullOrEmpty(album)) d.MusicProperties.AlbumTitle = album;
                 d.Update();
-                _smtc.PlaybackStatus = MusicPlayer.IsPlaying ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+                _smtc.PlaybackStatus = playing ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
             }
             else
             {

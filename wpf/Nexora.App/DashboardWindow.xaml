@@ -520,7 +520,7 @@
                                     <ToggleButton x:Name="MLike" Content="&#xE735;" Style="{StaticResource IconToggle}" ToolTip="Yêu thích" Click="MLike_Click" Margin="0,0,8,0"/>
                                     <Button Content="&#xE70E;" Style="{StaticResource IconT}" Click="OpenNowPlaying_Click" ToolTip="Toàn màn" Margin="0,0,8,0" x:Name="MExpandBtn"/>
                                     <StackPanel Width="220" VerticalAlignment="Center" Margin="0,0,16,0">
-                                        <Slider x:Name="MSeek" Minimum="0" Maximum="1" VerticalAlignment="Center" Thumb.DragCompleted="MSeek_Drag"/>
+                                        <Slider x:Name="MSeek" Minimum="0" Maximum="1" VerticalAlignment="Center" Thumb.DragStarted="MSeek_Start" Thumb.DragCompleted="MSeek_Drag"/>
                                         <TextBlock x:Name="MTime" Foreground="{DynamicResource MutedBrush}" FontSize="11" HorizontalAlignment="Right" Margin="0,-2,0,0"/>
                                     </StackPanel>
                                     <ToggleButton x:Name="MShuffle" Content="&#xE8B1;" Style="{StaticResource IconToggle}" Checked="MShuffle_Chk" Unchecked="MShuffle_Chk"/>

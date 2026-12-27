@@ -225,10 +225,10 @@ public static class YtmClient
         foreach (var rendererKey in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer" })
             foreach (var sh in FindAll(doc.RootElement, rendererKey))
             {
-                if (!seen.Add(sh.ToString())) continue; // dedupe overlapping walks
                 string title = Run0(sh, "title");
                 if (string.IsNullOrEmpty(title))
                     title = SimpleText(Run0Parent(sh, "header"));
+                if (!seen.Add(ShelfKey(sh, title))) continue; // dedupe overlapping walks
                 var songs = new List<YtmSong>();
                 foreach (var it in FindAll(sh, "musicResponsiveListItemRenderer"))
                 {
@@ -269,9 +269,9 @@ public static class YtmClient
         foreach (var key in new[] { "musicShelfRenderer", "musicCarouselShelfRenderer" })
             foreach (var sh in FindAll(root, key))
             {
-                if (!seen.Add(sh.ToString())) continue;
                 string title = Run0(sh, "title");
                 if (string.IsNullOrEmpty(title)) title = SimpleText(Run0Parent(sh, "header"));
+                if (!seen.Add(ShelfKey(sh, title))) continue;
                 var songs = new List<YtmSong>();
                 foreach (var it in FindAll(sh, "musicResponsiveListItemRenderer")) { var s = ParseItem(it); if (s is not null) songs.Add(s); }
                 if (songs.Count > 0) shelves.Add(new YtmShelf(title, songs));
@@ -281,7 +281,7 @@ public static class YtmClient
         var seenPl = new HashSet<string>();
         foreach (var it in FindAll(root, "musicTwoRowItemRenderer"))
         {
-            if (!seenPl.Add(it.ToString())) continue;
+            if (!seenPl.Add(ItemKey(it))) continue;
             string title = Run0(it, "title");
             string sub = Run0(it, "subtitle");
             if (string.IsNullOrEmpty(title)) continue;
@@ -321,11 +321,12 @@ public static class YtmClient
 
         var body = new Dictionary<string, object> { ["context"] = WebRemixContext(), ["browseId"] = "FEmusic_home" };
         if (!string.IsNullOrEmpty(homeParams)) body["params"] = homeParams;
+        var seenShelf = new HashSet<string>();
         string? cont = null;
         using (var doc = await PostJsonAsync(BrowseUrl, body, true, ct, ("User-Agent", ChromeUA)).ConfigureAwait(false))
         {
             CollectChips(doc.RootElement);
-            CollectRows(doc.RootElement, rows, new HashSet<string>());
+            CollectRows(doc.RootElement, rows, seenShelf);
             CaptureVisitor(doc.RootElement);
             cont = HomeContinuationToken(doc.RootElement);
         }
@@ -333,7 +334,6 @@ public static class YtmClient
         // The personalized home spans multiple continuation pages (Aeri's home_more). Follow the PAGE-level
         // continuation to gather the full feed instead of just the first 2 shelves.
         int rounds = 0;
-        var seenShelf = new HashSet<string>();
         while (!string.IsNullOrEmpty(cont) && rows.Count < 12 && rounds < 5 && !ct.IsCancellationRequested)
         {
             rounds++;
@@ -385,8 +385,8 @@ public static class YtmClient
             foreach (var sh in FindAll(root, key))
             {
                 if (rows.Count >= 16) return;
-                if (!seenShelf.Add(sh.ToString())) continue;
                 string title = ShelfTitle(sh);
+                if (!seenShelf.Add(ShelfKey(sh, title))) continue;
                 var cards = ParseCards(sh, new HashSet<string>());
                 if (cards.Count > 0) rows.Add(new YtmRow(string.IsNullOrWhiteSpace(title) ? "Gợi ý cho bạn" : title, cards.Take(24).ToList(), ContinuationToken(sh)));
             }
@@ -494,9 +494,9 @@ public static class YtmClient
                 foreach (var sh in FindAll(root, key))
                 {
                     if (result.Count >= maxRows) return result;
-                    if (!seen.Add(sh.ToString())) continue;
                     string title = ShelfTitle(sh);
                     if (string.IsNullOrWhiteSpace(title)) title = fallbackTitle;
+                    if (!seen.Add(ShelfKey(sh, title))) continue;
                     var cards = ParseCards(sh, new HashSet<string>());
                     if (cards.Count >= 2) result.Add(new YtmRow(title, cards.Take(24).ToList(), ContinuationToken(sh)));
                 }
@@ -517,13 +517,13 @@ public static class YtmClient
         var cards = new List<YtmCard>();
         foreach (var tr in FindAll(scope, "musicTwoRowItemRenderer"))
         {
-            if (!seen.Add(tr.ToString())) continue;
+            if (!seen.Add(ItemKey(tr))) continue;
             var c = CardFromTwoRow(tr);
             if (c is not null) cards.Add(c);
         }
         foreach (var rl in FindAll(scope, "musicResponsiveListItemRenderer"))
         {
-            if (!seen.Add(rl.ToString())) continue;
+            if (!seen.Add(ItemKey(rl))) continue;
             var s = ParseItem(rl);
             if (s is not null && !string.IsNullOrEmpty(s.VideoId))
             {
@@ -639,6 +639,24 @@ public static class YtmClient
     {
         if (Session is { HasAuth: true } s && !string.IsNullOrEmpty(s.VisitorData)) return s.VisitorData;
         return VisitorData;
+    }
+
+    // Fast, low-allocation dedupe keys (avoids calling el.ToString() on huge JSON renderer subtrees).
+    private static string ShelfKey(JsonElement sh, string fallbackTitle)
+    {
+        string title = ShelfTitle(sh);
+        if (string.IsNullOrEmpty(title)) title = fallbackTitle;
+        string firstId = FirstString(sh, "videoId");
+        if (string.IsNullOrEmpty(firstId)) firstId = FirstString(sh, "browseId");
+        return title + "|" + firstId;
+    }
+    private static string ItemKey(JsonElement el)
+    {
+        string vid = FirstString(el, "videoId");
+        if (!string.IsNullOrEmpty(vid)) return "v:" + vid;
+        string bid = FirstString(el, "browseId");
+        if (!string.IsNullOrEmpty(bid)) return "b:" + bid;
+        return "t:" + Run0(el, "title");
     }
 
     /// The first runs[0].text under a property (e.g. a renderer's "title").
@@ -781,13 +799,14 @@ public static class YtmClient
 
     private static async Task<string?> TryPlayerUrl(string videoId, CancellationToken ct)
     {
+        var vis = EffectiveVisitor();
         var client = new Dictionary<string, object>
         {
             ["clientName"] = "VISIONOS", ["clientVersion"] = "1.02", ["deviceMake"] = "Apple",
             ["deviceModel"] = "RealityDevice17,1", ["userAgent"] = VisionOsUA, ["osName"] = "visionOS",
             ["osVersion"] = "26.5.23O471", ["hl"] = "en", ["gl"] = "US",
         };
-        if (!string.IsNullOrEmpty(VisitorData)) client["visitorData"] = VisitorData;
+        if (!string.IsNullOrEmpty(vis)) client["visitorData"] = vis;
         var body = new Dictionary<string, object>
         {
             ["context"] = new Dictionary<string, object> { ["client"] = client },
@@ -798,7 +817,7 @@ public static class YtmClient
             ("User-Agent", VisionOsUA), ("X-YouTube-Client-Name", "101"), ("X-YouTube-Client-Version", "1.02"),
             ("Origin", "https://www.youtube.com"),
         };
-        if (!string.IsNullOrEmpty(VisitorData)) headers.Add(("X-Goog-Visitor-Id", VisitorData));
+        if (!string.IsNullOrEmpty(vis)) headers.Add(("X-Goog-Visitor-Id", vis));
         try
         {
             using var req = Build("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers.ToArray());
@@ -820,7 +839,7 @@ public static class YtmClient
         catch { return null; }
     }
 
-    /// Download the full audio stream bytes (googlevideo needs a Range header). Used to feed the native Rust engine.
+    /// Download the full audio stream bytes (googlevideo needs a Range header). Used by the MediaFoundation fallback.
     public static async Task<byte[]?> GetStreamBytesAsync(string url, CancellationToken ct = default)
     {
         try
@@ -834,6 +853,30 @@ public static class YtmClient
             return bytes.Length > 1024 ? bytes : null;
         }
         catch { return null; }
+    }
+
+    /// Stream an audio URL directly to a local file (no huge byte[] allocation, cancellable).
+    /// Returns true if more than 1 KB was written.
+    public static async Task<bool> DownloadStreamToFileAsync(string url, string destPath, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", VisionOsUA);
+            req.Headers.TryAddWithoutValidation("Range", "bytes=0-1000000000");
+            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return false;
+            await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            await src.CopyToAsync(dst, 81920, ct).ConfigureAwait(false);
+            await dst.FlushAsync(ct).ConfigureAwait(false);
+            return dst.Length > 1024;
+        }
+        catch
+        {
+            try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+            return false;
+        }
     }
 
     /// Download album art into a frozen BitmapSource (usable across threads). Null on failure.
@@ -949,6 +992,8 @@ public static class YtmClient
     // (verified via `next` likeStatus), but the aggregated "Yêu thích" browse list (FEmusic_liked_videos) is
     // cached/eventually-consistent, so an item can linger there for a while after an unlike. We honour the
     // user's action durably (across restarts) until the server list catches up: hide un-liked, show liked.
+    // Thread-safety lock protecting _liked, _pendingLike, _pendingUnlike, _deltasLoaded.
+    private static readonly object _likeLock = new();
     private static readonly HashSet<string> _pendingUnlike = new();
     private static readonly HashSet<string> _pendingLike = new();
     private static bool _deltasLoaded;
@@ -957,21 +1002,24 @@ public static class YtmClient
 
     private static void EnsureDeltasLoaded()
     {
-        if (_deltasLoaded) return;
-        _deltasLoaded = true;
-        try
+        lock (_likeLock)
         {
-            if (!File.Exists(DeltaPath)) return;
-            using var d = JsonDocument.Parse(File.ReadAllText(DeltaPath));
-            if (d.RootElement.TryGetProperty("unliked", out var u) && u.ValueKind == JsonValueKind.Array)
-                foreach (var e in u.EnumerateArray()) { var s = e.GetString(); if (!string.IsNullOrEmpty(s)) _pendingUnlike.Add(s!); }
-            if (d.RootElement.TryGetProperty("liked", out var l) && l.ValueKind == JsonValueKind.Array)
-                foreach (var e in l.EnumerateArray()) { var s = e.GetString(); if (!string.IsNullOrEmpty(s)) _pendingLike.Add(s!); }
+            if (_deltasLoaded) return;
+            _deltasLoaded = true;
+            try
+            {
+                if (!File.Exists(DeltaPath)) return;
+                using var d = JsonDocument.Parse(File.ReadAllText(DeltaPath));
+                if (d.RootElement.TryGetProperty("unliked", out var u) && u.ValueKind == JsonValueKind.Array)
+                    foreach (var e in u.EnumerateArray()) { var s = e.GetString(); if (!string.IsNullOrEmpty(s)) _pendingUnlike.Add(s!); }
+                if (d.RootElement.TryGetProperty("liked", out var l) && l.ValueKind == JsonValueKind.Array)
+                    foreach (var e in l.EnumerateArray()) { var s = e.GetString(); if (!string.IsNullOrEmpty(s)) _pendingLike.Add(s!); }
+            }
+            catch { }
         }
-        catch { }
     }
 
-    private static void SaveDeltas()
+    private static void SaveDeltasLocked()
     {
         try
         {
@@ -982,6 +1030,19 @@ public static class YtmClient
         catch { }
     }
 
+    /// Clear cached liked-set and persisted like/unlike deltas (called on logout / account switch).
+    public static void ClearAccountState()
+    {
+        lock (_likeLock)
+        {
+            _liked.Clear();
+            _pendingLike.Clear();
+            _pendingUnlike.Clear();
+            _deltasLoaded = false;
+            try { if (File.Exists(DeltaPath)) File.Delete(DeltaPath); } catch { }
+        }
+    }
+
     /// Liked songs (auth). Returns empty when signed out.
     public static async Task<List<YtmSong>> LikedAsync(CancellationToken ct = default)
     {
@@ -989,7 +1050,8 @@ public static class YtmClient
         var list = await BrowseSongsAsync("FEmusic_liked_videos", ct).ConfigureAwait(false);
         // Drop the non-song control row ("Phát ngẫu nhiên tất cả") which has no videoId,
         // plus any videos the user un-liked (persisted delta) that the cached server list still shows.
-        list.RemoveAll(s => string.IsNullOrEmpty(s.VideoId) || _pendingUnlike.Contains(s.VideoId));
+        lock (_likeLock)
+            list.RemoveAll(s => string.IsNullOrEmpty(s.VideoId) || _pendingUnlike.Contains(s.VideoId));
         return list;
     }
 
@@ -1014,8 +1076,15 @@ public static class YtmClient
     // ---- Phase 2: like / unlike (YouTube Music like button: like/like + like/removelike) ----
     private static readonly HashSet<string> _liked = new();
 
-    public static bool IsKnownLiked(string? videoId) => !string.IsNullOrEmpty(videoId) && _liked.Contains(videoId!);
-    public static void MarkLiked(string videoId, bool liked) { if (liked) _liked.Add(videoId); else _liked.Remove(videoId); }
+    public static bool IsKnownLiked(string? videoId)
+    {
+        if (string.IsNullOrEmpty(videoId)) return false;
+        lock (_likeLock) return _liked.Contains(videoId!);
+    }
+    public static void MarkLiked(string videoId, bool liked)
+    {
+        lock (_likeLock) { if (liked) _liked.Add(videoId); else _liked.Remove(videoId); }
+    }
 
     /// Load the account's liked videoIds into the cache (source of truth for the heart button).
     public static async Task LoadLikedSetAsync(CancellationToken ct = default)
@@ -1023,13 +1092,17 @@ public static class YtmClient
         if (Session is not { HasAuth: true }) return;
         try
         {
+            EnsureDeltasLoaded();
             var songs = await LikedAsync(ct).ConfigureAwait(false);
-            _liked.Clear();
-            foreach (var s in songs) if (!string.IsNullOrEmpty(s.VideoId)) _liked.Add(s.VideoId);
-            // Apply persisted deltas on top of the (possibly stale) cached browse list so the heart is right
-            // across restarts: liked-but-not-yet-in-browse shows liked; un-liked-but-still-in-browse shows un-liked.
-            foreach (var v in _pendingLike) _liked.Add(v);
-            foreach (var v in _pendingUnlike) _liked.Remove(v);
+            lock (_likeLock)
+            {
+                _liked.Clear();
+                foreach (var s in songs) if (!string.IsNullOrEmpty(s.VideoId)) _liked.Add(s.VideoId);
+                // Apply persisted deltas on top of the (possibly stale) cached browse list so the heart is right
+                // across restarts: liked-but-not-yet-in-browse shows liked; un-liked-but-still-in-browse shows un-liked.
+                foreach (var v in _pendingLike) _liked.Add(v);
+                foreach (var v in _pendingUnlike) _liked.Remove(v);
+            }
         }
         catch { /* keep whatever we had */ }
     }
@@ -1053,10 +1126,12 @@ public static class YtmClient
             bool confirmed = !root.TryGetProperty("status", out var st) || st.ValueKind != JsonValueKind.String || (st.GetString() ?? "").Contains("SUCCEEDED");
             if (!confirmed) return false;
             EnsureDeltasLoaded();
-            MarkLiked(videoId, liked);
-            if (liked) { _pendingUnlike.Remove(videoId); _pendingLike.Add(videoId); }
-            else { _pendingLike.Remove(videoId); _pendingUnlike.Add(videoId); }
-            SaveDeltas();
+            lock (_likeLock)
+            {
+                if (liked) { _liked.Add(videoId); _pendingUnlike.Remove(videoId); _pendingLike.Add(videoId); }
+                else { _liked.Remove(videoId); _pendingLike.Remove(videoId); _pendingUnlike.Add(videoId); }
+                SaveDeltasLocked();
+            }
             return true;
         }
         catch { return false; }
@@ -1228,7 +1303,7 @@ public static class YtmClient
         var seen = new HashSet<string>();
         foreach (var el in FindAll(root, "musicResponsiveListItemRenderer"))
         {
-            if (!seen.Add(el.ToString())) continue;
+            if (!seen.Add(ItemKey(el))) continue;
             string vid = "", bid = "", prm = "";
             if (el.TryGetProperty("navigationEndpoint", out var ep) && ep.ValueKind == JsonValueKind.Object)
             {
@@ -1256,7 +1331,7 @@ public static class YtmClient
         }
         foreach (var tr in FindAll(root, "musicTwoRowItemRenderer"))
         {
-            if (!seen.Add(tr.ToString())) continue;
+            if (!seen.Add(ItemKey(tr))) continue;
             var c = CardFromTwoRow(tr);
             if (c is not null && cards.Count < 30) cards.Add(c);
         }

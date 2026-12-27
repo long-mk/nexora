@@ -64,7 +64,6 @@ public static class NotifyWatcher
 
     private static string ExtractText(AutomationElement w)
     {
-        var texts = w.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsValuePatternAvailableProperty, false));
         var sb = new System.Text.StringBuilder();
         var all = w.FindAll(TreeScope.Descendants, Condition.TrueCondition);
         foreach (AutomationElement e in all)

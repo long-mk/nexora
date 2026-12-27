@@ -28,8 +28,9 @@ wpf/
       YtmClient.cs         InnerTube API (home/search/suggestions/stream/visitorData)
       MusicPlayer.cs       NAudio/WASAPI playback + queue/EQ/normalize/visualizer/lyrics
       FfmpegNative.cs      in-process FFmpeg decoder (FFmpeg.AutoGen + bundled LGPL DLLs)
-      TenBandEqSampleProvider / LoudnessNormalizeSampleProvider / TapSampleProvider
-      LrcClient.cs         LRCLib lyrics;  MediaSession.cs  SMTC media keys
+      LoudnessNormalizeSampleProvider / TapSampleProvider
+      LrcClient.cs         LRCLib lyrics;  BetterLyricsClient.cs  word-level lyrics
+      MediaSession.cs      SMTC media keys
       YtmSession.cs / YtmLoginWindow.*   DPAPI-encrypted session + WebView2 Google sign-in
       MusicMonitor.cs      SMTC now-playing from other apps
     ClipboardMonitor / ProdScheduler / ReminderScheduler / NotifyWatcher /
@@ -107,10 +108,8 @@ dotnet publish wpf/Nexora.App/Nexora.App.csproj -c Release -r win-x64 `
 #   -> wpf/installer/Output/Nexora-Setup-1.0.0.exe
 ```
 
-> **CI note:** `.github/workflows/{wpf,release}.yml` currently do **not** fetch the FFmpeg DLLs,
-> so a CI-built release falls back to the Media Foundation decoder. To bundle ffmpeg in CI, add a
-> step before publish that downloads a shared LGPL build and copies the four DLLs into
-> `wpf/Nexora.App/ffbin/`.
+> **CI note:** `.github/workflows/{wpf,release}.yml` build a minimal LGPL FFmpeg (AAC + MP4/MP3 + HTTPS),
+> bundle its mingw runtime dependencies into `wpf/Nexora.App/ffbin/`, and verify DLL loading before publish.
 
 ## Feature modules
 
@@ -121,7 +120,7 @@ core. Toggling a module in **Settings → Modules**:
 - **adds/hides its pill section + dashboard nav item live** — no restart, and
 - **keeps its stored data** (disabling never deletes history).
 
-Default enabled: **System, Music, File Shelf** (+ infrastructure Core/Settings). Clock is always on.
+Default enabled: **Music, File Shelf** (+ infrastructure Core/Settings). Clock is always on.
 
 | Module | Pill section | What it shows (real data) |
 |---|---|---|
@@ -148,8 +147,7 @@ project; no code copied). It talks to YouTube's public **InnerTube** API directl
 - **Real queue** (append / reorder / remove), repeat (off / all / one), shuffle, seek, sleep timer,
   next-track prefetch.
 - **Lyrics / karaoke**: line-synced from LRCLib with a word-by-word fullscreen karaoke mode.
-- **10-band EQ** (RBJ biquads), **loudness normalisation**, and a **spectrum visualizer** — all on the
-  decoded PCM.
+- **Loudness normalisation** and a **spectrum visualizer** — all on the decoded PCM.
 - **System media keys** via Windows **SMTC** (`MediaSession.cs`).
 
 **Login:** a compact WebView2 window opens Google's sign-in page directly; the resulting session

@@ -61,7 +61,7 @@ public static class ClipboardMonitor
                 if (hash == _lastImgHash) return;
                 _lastImgHash = hash;
                 _lastText = "";
-                string file = Path.Combine(ImageDir, $"clip_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+                string file = Path.Combine(ImageDir, $"clip_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{hash[..6]}.png");
                 File.WriteAllBytes(file, bytes);
                 CoreNative.Call("clipboard.add", JsonSerializer.Serialize(new { content = file, kind = "image" }));
                 return;

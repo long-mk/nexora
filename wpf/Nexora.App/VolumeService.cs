@@ -1,19 +1,29 @@
 using System;
-using System.Runtime.InteropServices;
+using NAudio.CoreAudioApi;
 
 namespace Nexora.App;
 
-/// System master volume via winmm (waveOutGetVolume/SetVolume) — reliable absolute read/write.
-/// Mute via the VK_VOLUME_MUTE media key (SendInput). No Core Audio COM needed.
+/// Real Windows system master volume via WASAPI (IAudioEndpointVolume via NAudio).
+/// Unlike legacy winmm waveOutSetVolume (which only scales this process on Vista+), this
+/// reads and controls the actual default render endpoint volume and mute state.
 public static class VolumeService
 {
-    [DllImport("winmm.dll")] private static extern int waveOutGetVolume(IntPtr hwo, out uint dwVolume);
-    [DllImport("winmm.dll")] private static extern int waveOutSetVolume(IntPtr hwo, uint dwVolume);
+    private static MMDevice? DefaultRenderDevice(MMDeviceEnumerator en)
+    {
+        try { return en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); }
+        catch { return null; }
+    }
 
-    /// Master volume 0..100, or -1 if unavailable.
+    /// System master volume 0..100, or -1 if unavailable.
     public static int GetVolume()
     {
-        try { return waveOutGetVolume(IntPtr.Zero, out uint v) == 0 ? (int)(v & 0xFFFF) * 100 / 65535 : -1; }
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            using var dev = DefaultRenderDevice(en);
+            if (dev is null) return -1;
+            return (int)Math.Round(dev.AudioEndpointVolume.MasterVolumeLevelScalar * 100f);
+        }
         catch { return -1; }
     }
 
@@ -21,31 +31,24 @@ public static class VolumeService
     {
         try
         {
-            uint l = (uint)(Math.Clamp(pct, 0, 100) * 65535 / 100);
-            return waveOutSetVolume(IntPtr.Zero, (l << 16) | l) == 0;
+            using var en = new MMDeviceEnumerator();
+            using var dev = DefaultRenderDevice(en);
+            if (dev is null) return false;
+            dev.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(pct, 0, 100) / 100f;
+            return true;
         }
         catch { return false; }
     }
 
-    [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public KEYBDINPUT ki; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr extraInfo; }
-
-    [DllImport("user32.dll")] private static extern uint SendInput(uint n, INPUT[] pInputs, int cbSize);
-    private const uint INPUT_KEYBOARD = 1, KEYEVENTF_EXTENDEDKEY = 1, KEYEVENTF_KEYUP = 2;
-    private const ushort VK_VOLUME_MUTE = 0xAD;
-
-    /// Toggle system mute via the media key.
+    /// Toggle system master mute.
     public static void ToggleMute()
     {
         try
         {
-            var arr = new[]
-            {
-                new INPUT { type = INPUT_KEYBOARD, ki = new KEYBDINPUT { wVk = VK_VOLUME_MUTE, dwFlags = KEYEVENTF_EXTENDEDKEY } },
-                new INPUT { type = INPUT_KEYBOARD, ki = new KEYBDINPUT { wVk = VK_VOLUME_MUTE, dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP } },
-            };
-            SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+            using var en = new MMDeviceEnumerator();
+            using var dev = DefaultRenderDevice(en);
+            if (dev is null) return;
+            dev.AudioEndpointVolume.Mute = !dev.AudioEndpointVolume.Mute;
         }
         catch { /* best-effort */ }
     }

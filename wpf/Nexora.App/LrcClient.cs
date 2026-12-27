@@ -99,34 +99,50 @@ public static class LrcClient
         foreach (var raw in lrc.Split('\n'))
         {
             var line = raw.Trim();
-            int rb = line.IndexOf(']');
-            if (!line.StartsWith("[") || rb <= 0) continue;
-            if (!TryLrcTime(line.Substring(1, rb - 1), out var ts)) continue;
-            var text = line.Substring(rb + 1).Trim();
-            list.Add(new LrcLine(ts, text));
+            if (!line.StartsWith("[")) continue;
+            // Support multiple chained timestamps on one line, e.g. [00:10.00][01:20.00]chorus
+            var times = new List<TimeSpan>();
+            int pos = 0;
+            while (pos < line.Length && line[pos] == '[')
+            {
+                int rb = line.IndexOf(']', pos + 1);
+                if (rb <= pos) break;
+                if (TryLrcTime(line.Substring(pos + 1, rb - pos - 1), out var ts))
+                    times.Add(ts);
+                else if (times.Count == 0)
+                    break; // metadata tag like [ar:...] / [ti:...]
+                pos = rb + 1;
+            }
+            if (times.Count == 0) continue;
+            var text = line.Substring(pos).Trim();
+            foreach (var ts in times) list.Add(new LrcLine(ts, text));
         }
-        return list.Count > 0 ? list : null;
+        if (list.Count == 0) return null;
+        list.Sort((a, b) => a.Time.CompareTo(b.Time));
+        return list;
     }
 
-    // tag = "mm:ss.xx" (may have multiple brackets chained; we take the first).
+    // Supports "mm:ss.xx" and "hh:mm:ss.xx".
     private static bool TryLrcTime(string tag, out TimeSpan ts)
     {
         ts = TimeSpan.Zero;
-        int open = tag.IndexOf('[');
-        if (open >= 0) tag = tag.Substring(open + 1);
-        int close = tag.IndexOf(']');
-        if (close >= 0) tag = tag.Substring(0, close);
-        var parts = tag.Split(':');
-        if (parts.Length != 2) return false;
-        if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int min)) return false;
-        var rest = parts[1];
+        var parts = tag.Trim().Split(':');
+        if (parts.Length != 2 && parts.Length != 3) return false;
+        int hrs = 0, minIdx = 0;
+        if (parts.Length == 3)
+        {
+            if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out hrs)) return false;
+            minIdx = 1;
+        }
+        if (!int.TryParse(parts[minIdx], NumberStyles.Integer, CultureInfo.InvariantCulture, out int min)) return false;
+        var rest = parts[minIdx + 1];
         int dot = rest.IndexOfAny(new[] { '.', ',' });
         string secStr = dot < 0 ? rest : rest.Substring(0, dot);
         string frac = dot < 0 ? "" : rest.Substring(dot + 1);
         if (!int.TryParse(secStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sec)) return false;
         double ms = 0;
         if (frac.Length > 0 && double.TryParse("0." + frac, NumberStyles.Float, CultureInfo.InvariantCulture, out double f)) ms = f * 1000;
-        ts = TimeSpan.FromMinutes(min) + TimeSpan.FromSeconds(sec) + TimeSpan.FromMilliseconds(ms);
+        ts = TimeSpan.FromHours(hrs) + TimeSpan.FromMinutes(min) + TimeSpan.FromSeconds(sec) + TimeSpan.FromMilliseconds(ms);
         return true;
     }
 }

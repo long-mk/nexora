@@ -58,6 +58,7 @@ public partial class App : Application
         // bucket as the web (a stale pinned version yields a different, sparser feed). Fire-and-forget.
         YtmClient.RestoreClientVersion(Settings.Str("ytm_clientver"));
         _ = System.Threading.Tasks.Task.Run(async () => { try { await YtmClient.RefreshClientVersionAsync(); } catch { } });
+        _ = System.Threading.Tasks.Task.Run(FfmpegNative.CleanupStaleTempFiles);
 
         Island = new IslandWindow();
         Island.Show();
